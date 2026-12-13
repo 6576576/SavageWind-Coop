@@ -180,6 +180,7 @@ static struct Enemy {
     int wake_tries;        // (wake) extra hits injected because it still slept after the take-over
     bool wake_battle;      // (2026-11-14, softlock) taken over mid-fight: an idle AS counts as "asleep" in the check
     uint64_t follow_ns;    // (softlock) when this copy started following (own_as is only fresh just after that)
+    uint64_t held_ns;      // (CARRYOWN, #118 bug 10) our player held this copy last (0: never)
     uint64_t noticed_ns;   // (NOTICE) when this following copy noticed our Link by itself (0: not)
     uint64_t echo_log_ns;  // (ALERTSWAP) last "an echo" log line
     char played_prev[32];  // (NOTICE) the AS we told it to play before `playing`
@@ -1162,6 +1163,40 @@ static void enemy_put_mtx(uint64_t a, const float p[3], const float q[4]) {
 
 static bool stasisfoe_controls_actor(uint64_t actor);
 static uint64_t stasisfoe_aim_id;
+// (HPGAUGE, GitHub #118 bug 7) The game's enemy health bar (FUN_710057f40c -> HUD 0x7000e1bdd4) shows only while
+// life < max life (vtable +0xf0) and clamps life to it; ENEMYHP raised only the life, so a 200 % enemy looked full
+// (no bar) until its extra life was gone. The max life of the enemies we scaled is raised by the same share. Read on
+// actor job threads: the game thread publishes (actor, raw, base, pct) each frame. SAVAGEWIND_COOP_HPGAUGE=0: off.
+#define A_ENEMY_MAXLIFE 0x700058137cull     // Enemy vtable +0xf0: General.Life (or a flag-gated override)
+#define A_ENEMY_MAXLIFE_LV 0x700079a104ull  // a subclass's +0xf0 (adds levels; calls the one above directly)
+#define HPMAX_PUB 64
+static volatile uint64_t hpmax_actor[HPMAX_PUB];
+static volatile int32_t hpmax_raw[HPMAX_PUB], hpmax_base[HPMAX_PUB];
+static volatile uint32_t hpmax_pct[HPMAX_PUB];
+static volatile int hpmax_n;
+static GuestFn enemy_maxlife_orig, enemy_maxlife_lv_orig;
+static int hpgauge_c = -1;
+static bool hpgauge_on(void) { return env_on("SAVAGEWIND_COOP_HPGAUGE", &hpgauge_c); }
+static void hpmax_apply(Cpu *c, uint64_t a) {
+    int n = hpmax_n;
+    for (int i = 0; i < n && i < HPMAX_PUB; i++) {
+        if (hpmax_actor[i] != a) continue;
+        int32_t m = (int32_t)c->x[0];
+        int64_t to = m == hpmax_raw[i] ? hpmax_base[i] : (int64_t)m * hpmax_pct[i] / 100;
+        if (m > 0 && to > m && to <= 100000) c->x[0] = (uint64_t)(uint32_t)to;
+        return;
+    }
+}
+static void enemy_maxlife_hook(Cpu *c) {
+    uint64_t a = c->x[0];
+    enemy_maxlife_orig(c);
+    hpmax_apply(c, a);
+}
+static void enemy_maxlife_lv_hook(Cpu *c) {
+    uint64_t a = c->x[0];
+    enemy_maxlife_lv_orig(c);
+    hpmax_apply(c, a);
+}
 static GuestFn stasisfoe_ai_orig;
 static bool stasisfoe_aim_actor(uint64_t actor) {
     uint64_t id = __atomic_load_n(&stasisfoe_aim_id, __ATOMIC_RELAXED);
@@ -1257,6 +1292,14 @@ void coop_hooks_init(void) {
     astree_hooks_init();  // (protocol 29, coop/astree.inc) the avatar's AS inputs after the NPC's own update
     lightning_hooks_init();
     elemarrow_hooks_init();
+    if (hpgauge_on()) {  // (HPGAUGE)
+        if ((enemy_maxlife_orig = dispatch_lookup(A_ENEMY_MAXLIFE)))
+            hle_override(A_ENEMY_MAXLIFE, enemy_maxlife_hook, "coop enemy max life (health bar)");
+        if ((enemy_maxlife_lv_orig = dispatch_lookup(A_ENEMY_MAXLIFE_LV)))
+            hle_override(A_ENEMY_MAXLIFE_LV, enemy_maxlife_lv_hook, "coop enemy max life, levelled");
+        LOG("[coop] hpgauge: max life hooks %s / %s\n", enemy_maxlife_orig ? "on" : "not found",
+            enemy_maxlife_lv_orig ? "on" : "not found");
+    }
     for (int i = 0; i < THAW_JOBS; i++)
         if (!(thaw_orig[i] = dispatch_lookup(thaw_jobs[i]))) { LOG("[coop] thaw: job %llx not found, off\n",
                                                                     (unsigned long long)thaw_jobs[i]); return; }
@@ -2588,6 +2631,20 @@ static void enemy_hp_scale(struct Enemy *e, int32_t *life) {
         LOG("[coop] enemy %s %u life set to %u%%: %d (full %d -> %d)\n", e->name, e->hash, pct, *life, e->raw,
             e->base);
     e->hp_pct = pct;
+}
+// (HPGAUGE, game thread, once a frame) the scaled enemies' actors for the max-life hook
+static void hpmax_publish(void) {
+    if (!hpgauge_on()) return;
+    int n = 0;
+    for (int i = 0; i < enemy_count && n < HPMAX_PUB; i++) {
+        const struct Enemy *e = &enemies[i];
+        if (!e->actor || e->animal || e->hp_pct <= 100 || e->raw <= 0 || e->base <= e->raw) continue;
+        hpmax_raw[n] = e->raw, hpmax_base[n] = e->base, hpmax_pct[n] = e->hp_pct;
+        __atomic_store_n(&hpmax_actor[n], e->actor, __ATOMIC_RELEASE);
+        n++;
+    }
+    for (int i = n; i < hpmax_n && i < HPMAX_PUB; i++) hpmax_actor[i] = 0;
+    hpmax_n = n;
 }
 static int battle_hold_c = -1, wake_fresh_c = -1, wake_kick_c = -1, target_calm_c = -1;
 static bool battle_hold_on(void) { return env_on("SAVAGEWIND_COOP_BATTLE_HOLD", &battle_hold_c); }

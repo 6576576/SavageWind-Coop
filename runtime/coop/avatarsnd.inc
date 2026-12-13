@@ -637,7 +637,15 @@ static void actsnd_frame(Cpu *c, const CoopState *rs, bool have) {
                     key, ok ? "live sound" : "no sound", now / 1e9);
         }
     }
-    // The glide loop.
+    // The glide loop. (GLIDELOOP, GitHub #118 bug 8, 2026-12-13) OFF by default: players heard it "extremely loud" on
+    // the other screen since 0.6.3 (the loop's volume follows our own Link's wind and speed values, which the partner's
+    // figure does not have). Open / close sounds stay. SAVAGEWIND_COOP_GLIDELOOP=1: on.
+    static int gl_c = -1;
+    if (gl_c < 0) {
+        const char *v = getenv("SAVAGEWIND_COOP_GLIDELOOP");
+        gl_c = v && v[0] == '1';
+    }
+    if (!gl_c) glide = false;
     if (glide && !avl.gliding) {
         uint64_t ui = xl_user(avatar.actor, XL_SLINK);
         if (ui) xl_set_float(ui, "水平前進度合", 1.0f);  // (not sent; the forward-flying variant)

@@ -620,12 +620,37 @@ static bool sinv_apply_hearts(Cpu *c, int32_t new_max_life) {
     return ok;
 }
 
-static bool sinv_apply_stamina(int32_t new_max_stam) {
+// (STAMSAVE, GitHub #118 bug 1, 2026-12-13) The game's GameDataMgr setF32 helper (0x7000d3b504, the f32 twin of
+// A_GDT_SET_S32_EX: s0 = value, x0 = mgr + 0xbb0, x1 = name, x2 = x3 = 1). The partner's stamina vessel was written
+// to the flag's memory directly and was lost at the next save + reload (hearts, set through the game, were kept).
+#define A_GDT_SET_F32_EX 0x7000d3b504ull
+static bool gdt_set_f32_game(Cpu *c, const char *name, float val) {
+    uint64_t mgr = LD64(A_GDT_MGR), s = world_safestring(name);
+    if (!in_guest(mgr) || !s) return false;
+    Cpu saved = *c;
+    memset(&c->v[0], 0, 16);
+    memcpy(&c->v[0], &val, 4);
+    c->x[0] = mgr + 0xbb0;
+    c->x[1] = s;
+    c->x[2] = 1;
+    c->x[3] = 1;
+    guest_call(c, A_GDT_SET_F32_EX);
+    bool ok = (c->x[0] & 1) != 0;
+    *c = saved;
+    return ok;
+}
+static bool sinv_set_stam_flag(Cpu *c, const char *name, float val) {
+    static int on = -1;
+    bool game = env_on("SAVAGEWIND_COOP_STAMSAVE", &on) && gdt_set_f32_game(c, name, val);
+    bool raw = sinv_gdt_set_f32(name, val);  // (also the copies the game reads at once, as before)
+    return game || raw;
+}
+static bool sinv_apply_stamina(Cpu *c, int32_t new_max_stam) {
     if (new_max_stam < 1000 || new_max_stam > 3000 || (new_max_stam % 200) != 0) return false;
     float old_max = 0.0f;
     sinv_gdt_get_f32("StaminaMax", &old_max);
-    bool ok1 = sinv_gdt_set_f32("StaminaMax", (float)new_max_stam);
-    bool ok2 = sinv_gdt_set_f32("StaminaCurrentMax", (float)new_max_stam);
+    bool ok1 = sinv_set_stam_flag(c, "StaminaMax", (float)new_max_stam);
+    bool ok2 = sinv_set_stam_flag(c, "StaminaCurrentMax", (float)new_max_stam);
     uint64_t pinfo = player_info_ptr();
     if (in_guest(pinfo)) {
         STF(pinfo + HUD_PI_STAMINA_MAX, (float)new_max_stam);
@@ -1052,7 +1077,7 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
                 LOG("[coop] sharedinv: applied max hearts %d -> %d%s\n", cur_life, want_life, ok ? "" : " (failed)");
             }
             if (want_stam != cur_stam) {
-                bool ok = sinv_apply_stamina(want_stam);
+                bool ok = sinv_apply_stamina(c, want_stam);
                 LOG("[coop] sharedinv: applied max stamina %d -> %d%s\n", cur_stam, want_stam, ok ? "" : " (failed)");
             }
             if (ev->orb_delta < 0 && !shared_inv_on()) {
@@ -1420,7 +1445,7 @@ static void sinv_dev_frame(Cpu *c) {
     } else if (op == 4) {
         float before = 0.0f;
         sinv_gdt_get_f32("StaminaMax", &before);
-        bool ok = sinv_apply_stamina(sinv.dev_val);
+        bool ok = sinv_apply_stamina(c, sinv.dev_val);
         LOG("[coop] sharedinv dev: stamina %.0f -> %d%s\n", before, sinv.dev_val, ok ? "" : " (failed)");
     } else if (op == 5) {
         int32_t before = 0;
@@ -1516,7 +1541,7 @@ static bool sinv_reload_restore(Cpu *c) {
                 sinv_apply_hearts(c, sinv.prev_life) ? "" : " (failed)");
         if (sinv_gdt_get_f32("StaminaMax", &stam) && (int32_t)lroundf(stam) < sinv.prev_stam)
             LOG("[coop] sharedinv: back from a death's older save: max stamina %d -> %d%s\n", (int)lroundf(stam),
-                sinv.prev_stam, sinv_apply_stamina(sinv.prev_stam) ? "" : " (failed)");
+                sinv.prev_stam, sinv_apply_stamina(c, sinv.prev_stam) ? "" : " (failed)");
         int32_t orbs = pouch_count_of("Obj_DungeonClearSeal");
         if (!shared_inv_on() && reloadsync_on() && orbs >= 0 && sinv.prev_orbs >= 0 && orbs != sinv.prev_orbs) {
             if (orbs > sinv.prev_orbs) sinv_pouch_remove(c, "Obj_DungeonClearSeal", orbs - sinv.prev_orbs);
@@ -1547,6 +1572,17 @@ static bool sinv_reload_restore(Cpu *c) {
     return false;
 }
 
+static void quest_take_frame(Cpu *c) {  // (QUESTTAKE, gate.inc)
+    if (!quest_take_n || !local_in_world() || local_paused()) return;
+    for (int i = 0; i < quest_take_n; i++) {
+        const char *it = quest_take_q[i].item;
+        int32_t had = pouch_count_of(it), took = had > 0 ? sinv_pouch_remove(c, it, quest_take_q[i].count) : 0;
+        sinv_sync_other_baselines(it, pouch_count_of(it));
+        LOG("[coop] questtake: %s x%d given back with the partner's quest step (pouch %d -> %d)\n", it, took, had,
+            pouch_count_of(it));
+    }
+    quest_take_n = 0;
+}
 static void sharedinv_frame(Cpu *c) {
     coop_net_set_share_prog(g_settings.coop_share_prog);
     coop_net_set_share_inv(g_settings.coop_share_inv);
@@ -1563,6 +1599,7 @@ static void sharedinv_frame(Cpu *c) {
         coop_net_set_hostsave(e && *e ? atoi(e) != 0 : g_settings.coop_hostsave != 0);
     }
     sinv_dev_frame(c);
+    quest_take_frame(c);
 
     sinv_reload_watch();
     uint64_t now = plat_now_ns();

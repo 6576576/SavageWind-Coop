@@ -1,5 +1,31 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.3.1 (2026-12-13)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.3 (126): it still connects to 0.6.3, but both players
+should update to get every fix.
+
+#### Fixed
+- **Crash when a disguised Yiga reveals itself (#118)**: the reveal scene was shared, so the other player was pulled
+  to it and crashed. Each player now sees their own reveal. We could not make a Yiga reveal itself in a test, so this
+  is checked from the logs only.
+- **Guest crash near Yiga (#117)**: the guest no longer deletes its own Yiga when the host has one nearby; that
+  deletion is the most likely cause of the crash. Not reproduced.
+- **The partner's paraglider was extremely loud (#118)**: its wind loop is off; the open and close sounds stay.
+- **A stamina vessel from your partner was lost after saving and loading (#118)**: it is now saved like hearts.
+- **Towers could be activated again (#118)**: a tower your partner activated far away now counts as used for you
+  too; its scene doesn't play again. This also repairs saves from 0.6.2 and 0.6.3 (the next time you play).
+- **Hestu's Maracas stayed in your bag (#118)**: when your partner gives them back to Hestu, yours go too.
+- **A quest timer stuck on screen (#118, "Wild Horses" at Dueling Peaks Stable)**: when your partner finishes the
+  challenge while yours runs, your timer now ends by itself first, then the quest completes.
+- **Map pins moved or disappeared (#118)**: the game has one pin per colour, so your partner's pin moved yours;
+  your own pin now stays, and the partner's star on the map no longer hides your stamps.
+- **Enemy health bars with extra enemy life (#118)**: the bar now shows from the first hit.
+- **Cuccos you carry (#118)**: a Cucco the other game ran pulled you back while you carried it (slow, and you could
+  vanish while gliding with it). A Cucco you pick up is now yours while you hold it.
+- **An extra Korok seed when both players stood at the Korok (#118)**: the partner's seed now waits for your own
+  "You found me!" scene, which gives yours. Not reproduced in a test.
+
 ## 0.6.3 (2026-12-13)
 
 For Savage Wind 0.7.1-beta.1. **Everyone in the room needs 0.6.3**: co-op protocol 126, so it doesn't connect to 0.6.2

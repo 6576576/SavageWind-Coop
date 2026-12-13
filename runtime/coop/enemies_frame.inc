@@ -484,8 +484,17 @@ static void spawned_frame(Cpu *c, uint64_t now) {
     }
     // (YIGASYNC) Guest, with the host within YIGA_HOST_R and host having an Enemy_Assassin_* within 3 s:
     // remove our own untouched native Enemy_Assassin_* so disguised-traveler ambushes don't spawn two Yigas.
+    // (YIGAKEEP, GitHub #117, 2026-12-13) OFF by default now: a guest crashed (read at 0x18 in a new actor's first AI
+    // init, a disguised Yiga traveller's name in the registers) 25 s after this removal deleted its Yiga, which the
+    // game had made from a disguised traveller of its roadside spawner. Not reproduced; two Yigas are better than a
+    // crash. SAVAGEWIND_COOP_YIGADEDUP=1 turns the removal back on.
     static uint64_t host_yiga_ns;
-    if (!coop_net_is_host() && yigasync_on()) {
+    static int dedup_c = -1;
+    if (dedup_c < 0) {
+        const char *v = getenv("SAVAGEWIND_COOP_YIGADEDUP");
+        dedup_c = v && v[0] == '1';
+    }
+    if (!coop_net_is_host() && yigasync_on() && dedup_c) {
         for (int i = 0; i < n; i++) {
             if (heard[i] >= 3.0 || !(rem[i].flags & COOP_ENEMY_LOADED)) continue;
             char yname[COOP_SPAWN_NAME_LEN];
@@ -760,6 +769,7 @@ static bool stal_skull_hit(Cpu *c, struct Enemy *e) {
 }
 
 static void enemies_frame(Cpu *c) {
+    hpmax_publish();  // (HPGAUGE, GitHub #118 bug 7: last frame's scaled enemies for the health bar's max life)
     // (dev) `coop flinch <actor hex | 0>`: the partner-hit feedback on that enemy (0: the nearest shared enemy)
     if (flinch_dev_actor && local_in_world() && player_info_ptr()) {
         uint64_t a = flinch_dev_actor;
@@ -1717,7 +1727,26 @@ static void enemies_frame(Cpu *c) {
             }
             if (e->last > 0) stal_rise(c, e, now);  // (STALRISE: a buried Stal body here, the other side's up)
             if (e->last > 0) chuchu_rise(c, e, now);  // (CHUCHU: a dormant underground Chuchu here, the other side's up)
-            if (!e->mine) {
+            // (CARRYOWN, GitHub #118 bug 10) A copy our own player holds (a Cucco) must not follow the other game: the
+            // follow pulled the held Cucco's body toward the runner's copy every frame (the carrier slowed, and in the
+            // Cucco glide it went wrong). While held and 1.5 s after (throw, glide, put-down) our own AI runs it.
+            // SAVAGEWIND_COOP_CARRYOWN=0: off.
+            static int carryown_c = -1;
+            if (e->animal && e->actor && env_on("SAVAGEWIND_COOP_CARRYOWN", &carryown_c)) {
+                uint64_t cpi = player_info_ptr(), cpa = cpi ? LD64(cpi + 0x60) : 0;
+                if (in_guest(cpa) && LD64(cpa + 0x88) == e->actor) {
+                    if (!e->held_ns || now - e->held_ns > 1500000000ull)
+                        LOG("[coop] enemy %s %u: held by our player: our own AI runs it (CARRYOWN)\n", e->name, e->hash);
+                    e->held_ns = now;
+                }
+            }
+            bool carried_here = !e->mine && e->held_ns && now - e->held_ns < 1500000000ull;
+            if (carried_here) {
+                if (e->following) {
+                    enemy_ai(e, true);
+                    e->following = false;
+                }
+            } else if (!e->mine) {
                 enemy_follow(c, e, e->last);
                 if (e->following) enemy_look_follow(c, e);  // (whom its head looks at; also with no body found)
                 if (e->following) enemy_face_log(c, e, plat_now_ns());  // (FACECHECK)

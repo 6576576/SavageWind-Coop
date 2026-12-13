@@ -196,6 +196,11 @@ static bool story_own(const char *flow) {
                                        "Demo007_", "Demo008_", "Demo010_", "Demo011_", "Demo017_", "Demo024_", "Demo025_",
                                        "Demo029_", "Demo033_", "Demo042_", "Demo043_", "Demo045_", "Demo048_", "Demo164_",
                                        "Demo318_", "Demo707_", "Demo710_"};
+    // (YIGAOWN, GitHub #118 bug 9, 2026-12-13) Demo023_0 is a disguised Yiga's reveal (Demo_ChangeAssasin on the
+    // talked-to Npc_Assassin_001..010): replayed in the partner's game it moved their Link to ours and ran the reveal
+    // with no disguised Yiga there; the partner's game crashed. Each game plays its own. SAVAGEWIND_COOP_YIGAOWN=0: shared.
+    static int yiga_own = -1;
+    if (!strncmp(flow, "Demo023_", 8) && env_on("SAVAGEWIND_COOP_YIGAOWN", &yiga_own)) return true;
     // (2026-11-20 evening, user: Hestu's dance (Demo707_0, entries Weapon_/Shield_/Bow_<place>) is each player's own:
     // each chooses which pouch to grow)
     for (size_t i = 0; i < sizeof own / sizeof *own; i++)

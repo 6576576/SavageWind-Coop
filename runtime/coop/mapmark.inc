@@ -304,7 +304,14 @@ static void maparrow_frame(void) {
         uint32_t idx = LD32(o + 0x40);
         uint64_t cnt = LD64(batch + 0x1f0), vis = LD64(batch + 0x1f8);
         if (cnt == 0 || cnt > 1024 || idx >= cnt || !in_guest(vis)) continue;
-        if (!detached) ST8(vis + idx, 0);  // the star's own picture off (the arrow is drawn in its place)
+        // (MAPHIDE, GitHub #118 bug 2: markers vanished from the map) vis[] is shared by every stamp and the game reads a
+        // 0 there as "remove this stamp" (FUN_7100dada28); our star is re-placed after menus, so idx could belong to one
+        // of the player's own stamps for a moment. Only written while the picture is really our star's: its wrapper
+        // points back at our object and uses this batch. SAVAGEWIND_COOP_MAPHIDE=0: the old write.
+        static int maphide_c = -1;
+        bool our_slot = !detached && LD64(w + 0x18) == o && LD64(w + 0x10) == batch;
+        if (!detached && (our_slot || !env_on("SAVAGEWIND_COOP_MAPHIDE", &maphide_c)))
+            ST8(vis + idx, 0);  // the star's own picture off (the arrow is drawn in its place)
         float alpha;
         if (!pane_shown(batch, &alpha) || alpha < 0.02f) continue;
         float lx = detached ? 0 : LDF32(o + 0x34), ly = detached ? 0 : LDF32(o + 0x38);
@@ -509,7 +516,7 @@ static void maparrow_frame(void) {
 
 // ------------------------------------------------------------------ B: shared markers
 #define MAPMARK_MAX 128
-static struct MarkKnown { int8_t no; bool shared; float pos[3]; } mm_known[MAPMARK_MAX];
+static struct MarkKnown { int8_t no; bool shared, got; float pos[3]; } mm_known[MAPMARK_MAX];  // (got: the partner's)
 static int mm_known_n;
 static bool mm_primed;  // (the first poll in the world only records what is there)
 static uint64_t mapmark_mem;
@@ -557,7 +564,7 @@ static int mapmark_list(MarkNow *out, int max) {
 static void mm_known_add(int no, const float pos[3], bool shared) {
     if (mm_known_n >= MAPMARK_MAX) return;
     struct MarkKnown *k = &mm_known[mm_known_n++];
-    k->no = (int8_t)no, k->shared = shared;
+    k->no = (int8_t)no, k->shared = shared, k->got = false;
     memcpy(k->pos, pos, 12);
 }
 static void mm_known_del(int i) { mm_known[i] = mm_known[--mm_known_n]; }
@@ -608,11 +615,24 @@ static void mapmark_ev(Cpu *c, const uint8_t *data, int len) {
     if (e.what == COOP_MAPMARK_ADD) {
         for (int i = 0; i < mm_known_n; i++)
             if (mm_known[i].no == e.no && mm_near(mm_known[i].pos, e.pos)) return;  // (have it already)
+        // (PINKEEP, GitHub #118 bug 2) The game has one pin per colour: placing the partner's pin moved the player's own
+        // pin of that colour away ("my markers disappear"). Our own pin of that colour in use: the partner's not placed.
+        // SAVAGEWIND_COOP_PINKEEP=0: placed (ours moves), as before.
+        static int pinkeep_c = -1;
+        if (mapmark_is_pin(e.no) && env_on("SAVAGEWIND_COOP_PINKEEP", &pinkeep_c))
+            for (int i = 0; i < mm_known_n; i++)
+                if (mm_known[i].no == e.no && !mm_known[i].got) {
+                    LOG("[coop] mapmark: got pin No %d, our own pin of that colour is in use: not moved\n", e.no);
+                    return;
+                }
         if (mapmark_is_pin(e.no))  // (placing moves our pin of that colour: forget the old spot without a DEL)
             for (int i = mm_known_n - 1; i >= 0; i--)
                 if (mm_known[i].no == e.no) mm_known_del(i);
         bool ok = mapmark_place(c, e.no, e.pos);
-        if (ok) mm_known_add(e.no, e.pos, true);
+        if (ok) {
+            mm_known_add(e.no, e.pos, true);
+            mm_known[mm_known_n - 1].got = true;
+        }
         LOG("[coop] mapmark: got marker No %d at %.1f %.1f %.1f: %s\n", e.no, e.pos[0], e.pos[1], e.pos[2],
             ok ? "placed" : "NOT placed (no map / no free stamp)");
     } else {
@@ -645,7 +665,16 @@ static void mapmark_poll(Cpu *c) {
             if (!seen[k] && mm_known[k].no == now[i].no && mm_near(mm_known[k].pos, now[i].pos)) { seen[k] = true; break; }
     for (int k = mm_known_n - 1; k >= 0; k--) {
         if (seen[k]) continue;
-        if (mm_known[k].shared && policy && peers) {
+        // (PINKEEP, #118 bug 2) the partner's pin gone because we placed our own pin of that colour (one pin per
+        // colour: the game moved it): not a removal, so not sent (it removed the partner's own pin on their map)
+        static int pinkeep2_c = -1;
+        bool moved_by_ours = false;
+        if (mm_known[k].got && mapmark_is_pin(mm_known[k].no) && env_on("SAVAGEWIND_COOP_PINKEEP", &pinkeep2_c))
+            for (int i = 0; i < n && !moved_by_ours; i++) moved_by_ours = now[i].no == mm_known[k].no;
+        if (moved_by_ours)
+            LOG("[coop] mapmark: the partner's pin No %d replaced by our own pin of that colour: theirs kept on their map\n",
+                mm_known[k].no);
+        else if (mm_known[k].shared && policy && peers) {
             mapmark_send(COOP_MAPMARK_DEL, mm_known[k].no, mm_known[k].pos);
             LOG("[coop] mapmark: shared marker No %d at %.1f %.1f removed: sent\n", mm_known[k].no, mm_known[k].pos[0],
                 mm_known[k].pos[2]);

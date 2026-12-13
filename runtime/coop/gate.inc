@@ -255,9 +255,14 @@ static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
 static void sinv_loc_peer(const char *flag);  // (SHARELOC: sharedinv.inc)
 static bool sinv_travel_peer(const char *flag, const float pos[3], const float me[3]);  // (FARTRAVEL: sharedinv.inc)
 static bool ownplayed_hold(const char *flag);  // (OWNPLAYED: below)
+static bool questbusy_hold(const char *flag);  // (QUESTBUSY: below)
+static int kor_hold_last = -1;  // (KOROKOWN, korok.inc: the held share the following EV_ITEMs belong to)
+static bool korok_share_hold(Cpu *c, const EvWorld *w);
+static bool korok_hold_item(const EvItem *it);
 static bool chest_is_ours_now(uint64_t a, uint32_t hid);  // (CHESTMINE, below)
 static bool shared_inv_on(void);
 static bool sharedinv_handles_name(const char *name);
+static void quest_take_note(const char *flag);  // (QUESTTAKE, below)
 static void sharedinv_note_applied(const char *name, int32_t delta);
 static void sharedinv_ev(const uint8_t *data, int len, int origin);
 static void rest_ev(const uint8_t *data, int len, int origin);  // (107, REST: rest.inc)
@@ -722,6 +727,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         memcpy(&w, data, sizeof w);
         w.flag[sizeof w.flag - 1] = 0;
         peer_world_chest = false, peer_world_map = false;
+        kor_hold_last = -1;
         // (FARTRAVEL, sharedinv.inc) a travel point the partner unlocked, with Shared progression: ours too, anywhere
         if (sinv_travel_peer(w.flag, w.pos, me)) {
             peer_world_taken = false;
@@ -897,10 +903,21 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                 w.flag);
             return;
         }
+        // (KOROKOWN, korok.inc) our own copy of this Korok is out with its found scene: that scene gives our seed
+        if (w.hashid && korok_share_hold(c, &w)) {
+            peer_world_taken = false;
+            return;
+        }
         // (FARQUEST) a quest step we did ourselves: our own game already gave its reward
         if (global_prog && !w.hashid && far_quest_flag(w.flag) && gdt_get_bool(w.flag) == 1) {
             peer_world_taken = false;
             LOG("[coop] share from the other player: %s - already done here: its items not given twice\n", w.flag);
+            return;
+        }
+        // (QUESTBUSY, #118 bug 3) our own minigame of a quest runs (saving is off): its timer is only taken down by
+        // our own Failed / Finish scene, so the partner's step waits until it has ended
+        if (global_prog && !w.hashid && far_quest_flag(w.flag) && questbusy_hold(w.flag)) {
+            peer_world_taken = false;  // (its reward is not given: we play the challenge ourselves)
             return;
         }
         // (2026-11-15, play report: while the other player's chest scene played, ours could still be opened, and
@@ -924,6 +941,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         peer_world_map = w.hashid != 0;
         if (!strncmp(w.flag, "Clear_Dungeon", 13)) snprintf(peer_clear_name, sizeof peer_clear_name, "%.15s", w.flag + 6);
         gdt_set_bool(c, w.flag, true);
+        if (!w.hashid) quest_take_note(w.flag);  // (QUESTTAKE)
         session_flag_record(w.flag, w.hashid, w.area);
         applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
         applied_next = (applied_next + 1) % 64;
@@ -1037,6 +1055,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         EvItem it;
         memcpy(&it, data, sizeof it);
         it.name[sizeof it.name - 1] = 0;
+        if (korok_hold_item(&it)) return;  // (KOROKOWN: kept with its held flag)
         if (!peer_world_taken || it.count <= 0 || it.count > 999) return;
         if (shared_inv_on() && sharedinv_handles_name(it.name)) return;  // (Issue #9: sharedinv syncs all pouch deltas)
         // (2026-11-15, play: "I have 2 spirit orbs, she has 1, she did the shrine's closing scene".) The orb came from
@@ -2107,10 +2126,111 @@ static void tower_late_frame(Cpu *c) {
     }
     tower_late = 0;
 }
+// (TOWERTERM, GitHub #118 bug 6) A Sheikah Tower's pedestal keeps its own saved bool
+// MainField_FldObj_DownloadTerminal_A_01_<HashId> (gamedata revival_bool_data, IsSave), turned on when it is pressed.
+// MapTower_NN does not drive the pedestal (map data: terminal -> Demo004_0 -> SaveFlag MapTower_NN -> body, wing,
+// travel point). TOWERSOLO gave a far partner only MapTower_NN, so their pedestal loaded as never pressed and the tower
+// scene played again. So: MapTower_NN on here and its pedestal's flag off -> the flag on (also repairs saves from
+// 0.6.2/0.6.3). Great Plateau (07, two pedestals): left out. SAVAGEWIND_COOP_TOWERTERM=0: off.
+static const uint32_t tower_term_hash[16] = {
+    [1] = 3650282708u,  [2] = 3703935795u,  [3] = 1285797230u,  [4] = 2275687969u,  [5] = 1943274718u,
+    [6] = 2879079867u,  [8] = 2934598095u,  [9] = 2751434839u,  [10] = 219123603u,  [11] = 1669567698u,
+    [12] = 1475180658u, [13] = 4138911080u, [14] = 4111125397u, [15] = 1620889332u};
+// (QUESTTAKE, GitHub #118 bug 4: the partner kept Hestu's Maracas) A quest step that consumes a key item in its own
+// flow (OldKorok_Help: Demo_IncreasePorchItem Obj_Maracas -1, then OldKorok_Help_Maracus on) reaches the partner as
+// the flag alone: their copy of the item (shared from the camp chest) stayed. Now the item goes with the step (taken in
+// sharedinv.inc quest_take_frame, when no menu is open). SAVAGEWIND_COOP_QUESTTAKE=0: off.
+static const struct { const char *flag, *item; int32_t count; } quest_take_tab[] = {
+    {"OldKorok_Help_Maracus", "Obj_Maracas", 1},
+};
+static struct { const char *item; int32_t count; } quest_take_q[4];
+static int quest_take_n;
+static void quest_take_note(const char *flag) {
+    static int on = -1;
+    if (!env_on("SAVAGEWIND_COOP_QUESTTAKE", &on)) return;
+    for (size_t i = 0; i < sizeof quest_take_tab / sizeof *quest_take_tab; i++) {
+        if (strcmp(flag, quest_take_tab[i].flag) || quest_take_n >= 4) continue;
+        if (shared_inv_on() && sharedinv_handles_name(quest_take_tab[i].item)) continue;  // (sharedinv sends the -1)
+        quest_take_q[quest_take_n].item = quest_take_tab[i].item;
+        quest_take_q[quest_take_n++].count = quest_take_tab[i].count;
+    }
+}
+static void towerterm_frame(Cpu *c, uint64_t now) {
+    static uint64_t last_ns;
+    static int on = -1;
+    if (!env_on("SAVAGEWIND_COOP_TOWERTERM", &on) || !local_in_world() || now - last_ns < 2000000000ull) return;
+    last_ns = now;
+    for (int t = 1; t <= 15; t++) {
+        if (!tower_term_hash[t]) continue;
+        char tf[16], pf[64];
+        snprintf(tf, sizeof tf, "MapTower_%02d", t);
+        if (gdt_get_bool(tf) != 1) continue;
+        snprintf(pf, sizeof pf, "MainField_FldObj_DownloadTerminal_A_01_%u", tower_term_hash[t]);
+        if (gdt_get_bool(pf) != 0) continue;  // (on already, or unknown)
+        bool ok = gdt_set_bool(c, pf, true);
+        if (ok) {
+            session_flag_record(pf, tower_term_hash[t], 0);  // (RELOADSYNC: kept over a reload)
+            applied[applied_next].crc = crc_of(pf), applied[applied_next].at_ns = plat_now_ns();
+            applied_next = (applied_next + 1) % 64;
+        }
+        LOG("[coop] towerterm: %s is on here, its pedestal %u was not: %s\n", tf, tower_term_hash[t],
+            ok ? "set (it loads as already used)" : "could NOT be set");
+    }
+}
+// (QUESTBUSY, GitHub #118 bug 3: Rensa's "Wild Horses" timer stayed on screen for good) A timed quest's minigame
+// (HutagoHatago_Ch_001 HorseGet: Demo_MiniGameTime with its UI, under Common/DisableSaveAndWarp) is ended only by the
+// game's own Failed / Finish StepStart flow: Demo_EventDisableMiniGameTime, NowPlaying off, EnableSaveAndWarp. A
+// partner's shared Finish completed our quest with neither: the timer stayed, saving and warping stayed off. Now a
+// partner's quest step arriving while saving is off here (SaveProhibition) is held, and set once it is back on
+// (2 s calm, no event) or after 10 min. SAVAGEWIND_COOP_QUESTBUSY=0: set at once, as before.
+#define QUESTBUSY_MAX 8
+#define QUESTBUSY_MAX_NS 600000000000ull
+static struct { char flag[64]; uint64_t at_ns, calm_ns; } questbusy[QUESTBUSY_MAX];
+static bool questbusy_hold(const char *flag) {
+    static int on = -1;
+    if (!env_on("SAVAGEWIND_COOP_QUESTBUSY", &on) || gdt_get_bool(flag) != 0 || gdt_get_bool("SaveProhibition") != 1)
+        return false;
+    int free_i = -1;
+    for (int i = 0; i < QUESTBUSY_MAX; i++) {
+        if (!strcmp(questbusy[i].flag, flag)) return true;  // (held already)
+        if (!questbusy[i].flag[0] && free_i < 0) free_i = i;
+    }
+    if (free_i < 0) return false;
+    snprintf(questbusy[free_i].flag, sizeof questbusy[free_i].flag, "%s", flag);
+    questbusy[free_i].at_ns = plat_now_ns(), questbusy[free_i].calm_ns = 0;
+    LOG("[coop] share from the other player: %s held: a timed challenge runs here (saving off): set when it ends "
+        "(QUESTBUSY)\n", flag);
+    return true;
+}
+static void questbusy_frame(Cpu *c, uint64_t now) {
+    for (int i = 0; i < QUESTBUSY_MAX; i++) {
+        char *flag = questbusy[i].flag;
+        if (!flag[0]) continue;
+        if (gdt_get_bool(flag) == 1) {
+            LOG("[coop] share from the other player: %s: done here ourselves (QUESTBUSY)\n", flag);
+            flag[0] = 0;
+            continue;
+        }
+        bool busy = gdt_get_bool("SaveProhibition") == 1 || !local_in_world() || local_paused() || event_running();
+        bool late = now - questbusy[i].at_ns > QUESTBUSY_MAX_NS;
+        if (busy && !late) { questbusy[i].calm_ns = 0; continue; }
+        if (!questbusy[i].calm_ns) { questbusy[i].calm_ns = now; continue; }
+        if (now - questbusy[i].calm_ns < 2000000000ull && !late) continue;
+        bool ok = gdt_set_bool(c, flag, true);
+        session_flag_record(flag, 0, 0);
+        applied[applied_next].crc = crc_of(flag), applied[applied_next].at_ns = now;
+        applied_next = (applied_next + 1) % 64;
+        if (ok) quest_take_note(flag);  // (QUESTTAKE)
+        LOG("[coop] share from the other player: %s (held while our challenge ran) set%s\n", flag, ok ? "" : " (refused)");
+        flag[0] = 0;
+    }
+}
 static void gate_frame(Cpu *c, uint64_t now) {
     static uint64_t said_ns;
     tower_late_frame(c);
+    towerterm_frame(c, now);
     ownplayed_frame(c, now);
+    questbusy_frame(c, now);
     if (!gate_on()) return;
     CoopState rs = {0};
     double rage = 99;
