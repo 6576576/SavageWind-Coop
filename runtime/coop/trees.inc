@@ -2803,3 +2803,82 @@ static void fruit_reset(void) {
     fruit_hang_n = 0, fruit_hang_ns = 0;
     memset(fruit_kind, 0, sizeof fruit_kind);
 }
+
+// TREELINK (#117, CometAzur 2026-12-13: two guest crashes on 0.6.3.1 near Hateno, "read at 0x694", same backtrace)
+// When a tree is cut its AI (calc 0x7000950a60, tree AI vtable +0x100) asks for a stump and a trunk: two creation
+// requests whose pointers sit in the cut object (ai +0x38) at +0x18 (stump) and +0x28 (trunk). Once a request is done
+// (state 2) the cut step 0x700116535c takes the actor from it (0x7001516b74 -> 0x7001516abc: the request's owner +8
+// must be that slot, the actor at +0x10 must not be dying) and checks its class, and on any failure it goes on with a
+// null actor (stump: 0x700152674c reads +0x694 -> the crash; trunk: +0x190). With co-op making and deleting stumps
+// and trunks, such a request can end up with no usable actor. The tree AI's calc is called through its vtable, so it is
+// wrapped: a finished request whose actor the cut step would not get is dropped from its slot first, and the game then
+// goes on as if that piece had not been asked for (no stump or no trunk) instead of crashing.
+// SAVAGEWIND_COOP_TREELINK=0: as before.
+#define A_TREE_AI_CALC 0x7000950a60ull
+#define TREE_CUT_VT 0x7001d23f68ull
+#define A_STUMP_CLASS 0x700056b6d0ull  // (the class the cut step wants; returns its type info)
+static GuestFn tree_ai_calc_orig;
+static int treelink_c = -1;
+static bool treelink_bad(Cpu *c, uint64_t slot, const char **why) {
+    uint64_t req = LD64(slot);
+    if (!req) return false;
+    if (!in_guest(req + 0x18)) return *why = "request not in memory", true;
+    if (LD32(req) != 2) return false;  // (not finished: the cut step skips it)
+    uint64_t p = LD64(req + 0x10);
+    if (LD64(req + 8) != slot) return *why = "request belongs to another slot", true;
+    if (!p) return *why = "no actor", true;
+    if (!in_guest(p + 0x180)) return *why = "actor not in memory", true;
+    if (LD8(p + PROC_STATE) == 3 || (int32_t)LD32(p + 0x178) < 0) return *why = "actor being deleted", true;
+    uint64_t fn = LD64(LD64(p) + 0x10);
+    if (fn < 0x7000000000ull || fn >= 0x7003000000ull) return *why = "actor has no class table", true;
+    Cpu saved = *c;
+    guest_call(c, A_STUMP_CLASS);
+    uint64_t type = c->x[0];
+    c->x[0] = p, c->x[1] = type;
+    guest_call(c, fn);
+    bool ok = c->x[0] & 1;
+    *c = saved;
+    if (!ok) return *why = "actor of another kind", true;
+    return false;
+}
+// (dev, the forced test: probe_treelink.sh) SAVAGEWIND_COOP_TREELINK_BREAK=1: the first finished stump request of a cut
+// tree gets its owner slot cleared, as a request gone bad would look; with TREELINK=0 the guard is skipped, else it runs.
+static int treelink_break = -1, treelink_guard = 1;
+static void tree_ai_calc_hook(Cpu *c) {
+    uint64_t ai = c->x[0];
+    uint64_t cut = in_guest(ai + 0x40) ? LD64(ai + 0x38) : 0;
+    // (only a cut object at the step that takes them: both asked for (+0x10 bits 0x30), not yet taken (0xc0))
+    bool step = in_guest(cut + 0x50) && LD64(cut) == TREE_CUT_VT && (LD16(cut + 0x10) & 0x30) == 0x30 &&
+                !(LD16(cut + 0x10) & 0xc0);
+    if (treelink_break == 1 && step) {
+        uint64_t req = LD64(cut + 0x18);
+        if (in_guest(req + 0x18) && LD32(req) == 2 && LD64(req + 8) == cut + 0x18) {
+            ST64(req + 8, 0);
+            treelink_break = 0;
+            LOG("[coop] treelink: (dev) stump request %llx of cut object %llx broken (owner slot cleared)\n",
+                (unsigned long long)req, (unsigned long long)cut);
+        }
+    }
+    if (treelink_guard && step) {
+        for (int k = 0; k < 2; k++) {
+            uint64_t slot = cut + (k ? 0x28 : 0x18);
+            const char *why = NULL;
+            if (!treelink_bad(c, slot, &why)) continue;
+            ST64(slot, 0);
+            uint64_t a = LD64(cut + 0x38);
+            LOG("[coop] treelink: tree %u: its %s request dropped (%s): no %s, no crash\n",
+                in_guest(a + 0x400) ? actor_hash(c, a) : 0u, k ? "trunk" : "stump", why, k ? "trunk" : "stump");
+        }
+    }
+    tree_ai_calc_orig(c);
+}
+static void treelink_hooks_init(void) {
+    const char *br = getenv("SAVAGEWIND_COOP_TREELINK_BREAK");
+    treelink_break = br && *br == '1';
+    treelink_guard = env_on("SAVAGEWIND_COOP_TREELINK", &treelink_c);
+    if (!treelink_guard && !treelink_break) return;
+    if (treelink_break) LOG("[coop] treelink: (dev) break armed, guard %s\n", treelink_guard ? "on" : "off");
+    if ((tree_ai_calc_orig = dispatch_lookup(A_TREE_AI_CALC)))
+        hle_override(A_TREE_AI_CALC, tree_ai_calc_hook, "coop tree AI calc (stump / trunk link guard)");
+    LOG("[coop] treelink: tree AI hook %s\n", tree_ai_calc_orig ? "on" : "not found");
+}

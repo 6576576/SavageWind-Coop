@@ -1,5 +1,18 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.3.2 (2026-12-13)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.3 (126): it still connects to 0.6.3 and 0.6.3.1, but both
+players should update.
+
+#### Fixed
+- **Guest crash near cut trees (#117, "read at 0x694")**: when a tree is cut the game makes a stump and a trunk and
+  then takes them; if one of them was not usable it carried on with an empty pointer and crashed. The co-op makes and
+  removes stumps and trunks for shared trees, so this could happen in co-op. A stump or trunk that isn't usable is now
+  skipped (at worst a tree without a stump) instead of crashing. Tested by breaking a stump on purpose: without the
+  fix the game crashed exactly like the report, with it the game kept running. What breaks a stump in normal play
+  is not known yet.
+
 ## 0.6.3.1 (2026-12-13)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.3 (126): it still connects to 0.6.3, but both players

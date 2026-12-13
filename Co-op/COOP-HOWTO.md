@@ -4,9 +4,9 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.3.1 in one line:** fixes for the 0.6.3 bug reports (#117, #118): a Yiga reveal crash, a very loud partner glider,
-lost stamina vessels, towers that could be activated again and more. Same protocol as 0.6.3 (126): it still plays with
-0.6.3, but update both games. 0.6.2 or older doesn't connect.
+**0.6.3.2 in one line:** fixes a guest crash near cut trees (#117), on top of 0.6.3.1's fixes for the 0.6.3 bug
+reports. Same protocol as 0.6.3 (126): it still plays with 0.6.3 and 0.6.3.1, but update both games. 0.6.2 or older
+doesn't connect.
 
 ## Quick start
 
@@ -15,8 +15,8 @@ the game must start and play normally first). **Co-op 0.6.x needs Savage Wind 0.
 older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.3.1 uses
-   protocol 126, plays with 0.6.3 and does not play with 0.6.2 or older).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.3.2 uses
+   protocol 126, plays with 0.6.3 and 0.6.3.1, and does not play with 0.6.2 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from

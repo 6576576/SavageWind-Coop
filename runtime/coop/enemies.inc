@@ -1279,6 +1279,7 @@ static void thaw_job4(Cpu *c) { thaw_call(c, 4); }
 static void thaw_job5(Cpu *c) { thaw_call(c, 5); }
 static void lightning_hooks_init(void);  // weather.inc
 static void elemarrow_hooks_init(void);  // elemarrow.inc
+static void treelink_hooks_init(void);  // trees.inc (TREELINK, #117)
 
 // Before the game runs (runtime/main.c): overrides are only seen by calls not yet cached. Co-op only.
 void coop_hooks_init(void) {
@@ -1292,6 +1293,7 @@ void coop_hooks_init(void) {
     astree_hooks_init();  // (protocol 29, coop/astree.inc) the avatar's AS inputs after the NPC's own update
     lightning_hooks_init();
     elemarrow_hooks_init();
+    treelink_hooks_init();
     if (hpgauge_on()) {  // (HPGAUGE)
         if ((enemy_maxlife_orig = dispatch_lookup(A_ENEMY_MAXLIFE)))
             hle_override(A_ENEMY_MAXLIFE, enemy_maxlife_hook, "coop enemy max life (health bar)");
