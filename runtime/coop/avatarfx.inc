@@ -674,9 +674,21 @@ static void weapon_fx_kill(Cpu *c) {
 
 static void weapon_fx_start(Cpu *c, unsigned i, const char *as, const char *weapon, bool charged) {
     static const char *const keys[] = {"Blur_Default", "SpearAttack"};
-    uint64_t data = charged && i == WFX_BLUR ? weapon_fx_trail_data(avatar.actor) : 0;
+    // (TRAILBIND, 2026-12-12, GitHub #112 + the user's split video 22-17-16: the partner's normal sword swings showed
+    // no trail at all, though "Blur_Default fired" was logged ~40 times. The trail emitter samples the blade from its
+    // wielder's sword-blur table; only charged attacks bound the avatar as wielder, so normal swings had no samples.)
+    // Now every swing binds it once its clip is on the model; a swing whose clip never shows up in the table within
+    // 12 frames fires unbound as before. SAVAGEWIND_COOP_TRAILBIND=0: charged attacks only (as before).
+    static int trailbind_c = -1;
+    static unsigned waited;
+    bool bind = i == WFX_BLUR && (charged || env_on("SAVAGEWIND_COOP_TRAILBIND", &trailbind_c));
+    uint64_t data = bind ? weapon_fx_trail_data(avatar.actor) : 0;
     float frames = data ? weapon_fx_trail_frames(data) : 0;
-    if (data && !frames) return;
+    if (data && !frames) {
+        if (charged || ++waited < 12) return;
+        data = 0;  // (not in the table: unbound)
+    }
+    if (i == WFX_BLUR) waited = 0;
     if (!wfx.h[i]) wfx.h[i] = (uint64_t)(uintptr_t)hle_alloc(0x20);
     if (!wfx.h[i]) return;
     weapon_fx_stop(c, i, false);  // a fading instance may still occupy this handle
@@ -700,6 +712,11 @@ static void weapon_fx_start(Cpu *c, unsigned i, const char *as, const char *weap
             trail ? " (wielder bound)" : "");
 }
 
+static bool spearwin_fade(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_FXFADE", &c);
+}
+
 static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_WEAPONFX");
@@ -717,18 +734,24 @@ static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     if (wfx.actor != w) weapon_fx_kill(c);
     if (!want || wfx.as != as || wfx.seq != seq)
         for (unsigned i = 0; i < 2; i++)
-            if ((wfx.active >> i) & 1) weapon_fx_stop(c, i, wfx.charged);
+            if ((wfx.active >> i) & 1) weapon_fx_stop(c, i, wfx.charged || spearwin_fade());
     if (!want) return;
     wfx.actor = w, wfx.as = as, wfx.seq = seq, wfx.charged = charged;
     // The claymore release's hold can be reported while its old spin clip is still on the model.
     // Its sampled finishing clip tells weapon_fx_start when the blade trail can actually begin.
     bool lsword_finish = lsword && !strcmp(n, "CutCharge");
+    // (SPEARWIN, 2026-12-12 partner effects code audit: a normal spear thrust fired SpearAttack once at the AS start,
+    // before the spear comes forward; the game's weapon code (FUN_7101169664) keeps it while the thrust window is open
+    // and fades it when it closes. Now every thrust follows that window, as charged ones did.) SAVAGEWIND_COOP_SPEARWIN=0:
+    // as before. (FXFADE) A trail or thrust whose AS ends now fades as the game's does instead of being cut off.
+    static int spearwin_c = -1;
+    bool spearwin = env_on("SAVAGEWIND_COOP_SPEARWIN", &spearwin_c);
     bool active[2] = {!charged || lsword_finish || weapon_fx_hold(c, 48),
-                      spear && (!charged || weapon_fx_hold(c, 3))};
+                      spear && ((!charged && !spearwin) || weapon_fx_hold(c, 3))};
     for (unsigned i = 0; i < 2; i++) {
         bool running = (wfx.active >> i) & 1;
         if (active[i] && !running) weapon_fx_start(c, i, n, wn, charged);
-        if (!active[i] && running) weapon_fx_stop(c, i, charged);
+        if (!active[i] && running) weapon_fx_stop(c, i, charged || spearwin);
     }
 }
 
@@ -761,9 +784,81 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
     weapon_fx_frame(c, rs);
     bool swim = fx_swimming(rs);
     ripple_frame(c, a, swim);
+    // (SPLASHVS, 2026-12-12, GitHub #112 "splashes when a player jumps into the water": the log said "splash fired" but
+    // nothing showed.) ReactionWater_In's containers pick the splash by 垂直速度 (vertical speed, ELink2DB Player_GameRom
+    // calls 200-221): <= -0.3 big (Water_Splash03), <= -0.08 medium (Water_Splash02), else @Blank. When the partner's
+    // swim AS reaches us the water has already slowed the fall: spl_small.sh, 0.9 m drop (a jump from the bank): sent
+    // -0.20..-0.25, the figure had -0.035..-0.078 -> blank 3/3 (no effect made); 1.6 m: blank 2/3. Now the strongest
+    // fall speed of the last 0.5 s before the swim is written there for a few frames around the splash: medium/big
+    // 6/6. SAVAGEWIND_COOP_SPLASHVS=0: off (the current value, as before).
+    static int vs_on = -1;
+    if (vs_on < 0) vs_on = look_on("SAVAGEWIND_COOP_SPLASHVS");
+    const int VS = 8;  // coop_fx_prop_names[8] = 垂直速度
+    uint64_t now_ms = plat_now_ns() / 1000000ull;
+    if (astree.active && (astree.rx.flags & COOP_ASTREE_FX) && (astree.rx.fx_mask >> VS & 1) && !swim) {
+        float v;
+        memcpy(&v, &astree.rx.fx[VS], 4);
+        if (isfinite(v) && (v < avl.af_s.vmin || now_ms - avl.af_s.vmin_t > 500)) avl.af_s.vmin = v, avl.af_s.vmin_t = now_ms;
+    }
     if (swim && !avl.af_s.swim && on && fx_user(a)) {
-        bool ok = fx_emit(c, a, "ReactionWater_In");
-        if (avl.af_s.splashes++ < 50 || coop_look_log()) LOG("[coop] fx: the other player went into the water: splash %s\n", ok ? "fired" : "failed");
+        float v = now_ms - avl.af_s.vmin_t <= 700 && isfinite(avl.af_s.vmin) ? avl.af_s.vmin : 0.0f;
+        if (vs_on && v < -0.08f) memcpy(&avl.af_s.vbits, &v, 4), avl.af_s.vhold = 4;
+        float before = NAN;  // (the figure's own value at this moment: what the splash would use without SPLASHVS)
+        if (fx_map(a, &fx_avatar_map, "avatar effect") && fx_avatar_map.idx[VS] >= 0)
+            before = RIPF(LD64(fx_avatar_map.ui + 0x70) + (uint64_t)fx_avatar_map.idx[VS] * 4);
+        if (avl.af_s.vhold && fx_avatar_map.ui == fx_user(a) && fx_avatar_map.idx[VS] >= 0) {
+            uint64_t ui = fx_avatar_map.ui;
+            int k = fx_avatar_map.idx[VS];
+            ST32(LD64(ui + 0x70) + (uint64_t)k * 4, avl.af_s.vbits);
+            ST64(ui + 0x68, LD64(ui + 0x68) | 1ull << (k & 63));
+        }
+        // (fired with a handle, as the game's spin swirl: 'handle live' = the game made a splash effect, 'empty' = the
+        // @Blank variant (checked against the speed in spl_small.sh). A small ring: a splash ends by itself.)
+        static uint64_t sh[4];
+        static unsigned shi;
+        uint64_t h = sh[shi++ & 3];
+        if (!h) h = sh[(shi - 1) & 3] = (uint64_t)(uintptr_t)hle_alloc(0x20);
+        if (h) memset((void *)(uintptr_t)h, 0, 0x20);
+        bool ok = xl_event_h(c, a, "ReactionWater_In", XL_EV_ELINK, h);
+        uint64_t live = elink_live_effect(h);
+        // (SPLASHPOS, 2026-12-12, the user's split-screen recording 10:11 / 10:23: the partner dived into the river in
+        // full view, the log said "splash fired ... big ... handle live", nothing showed.) The player's own swim code
+        // (RE of the swim code) moves the splash right after firing it: pos (+0xa8..+0xb0) = (x, water surface y, z),
+        // scale (+0xb4..+0xbc) = 1, request flag +0x180 |= 4. Nothing did that for the figure: the effect kept scale 0
+        // and no position (the ripple ring had the same problem, 2026-11-15). Do it here, then hand the request down with
+        // the handle's own method (0x7000f3b104, as ripple_frame). The figure's y stands for the surface (plus the
+        // ripple height offset when it was measured). SAVAGEWIND_COOP_SPLASHPOS=0: off (as before).
+        static int pos_on = -1;
+        if (pos_on < 0) pos_on = look_on("SAVAGEWIND_COOP_SPLASHPOS");
+        bool placed = false;
+        if (pos_on && live) {
+            const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
+            float pos[3] = {m[3], m[7], m[11]}, one = 1.0f;
+            if (isfinite(pos[0]) && isfinite(pos[1]) && isfinite(pos[2])) {
+                memcpy((void *)(uintptr_t)(live + 0xa8), pos, 12);
+                for (int k = 0; k < 3; k++) memcpy((void *)(uintptr_t)(live + 0xb4 + 4 * k), &one, 4);
+                ST32(live + 0x180, LD32(live + 0x180) | 4);
+                uint64_t vt = LD64(live);
+                if (in_guest(vt) && LD64(vt + 0x30) == 0x7000f3b104ull) {
+                    Cpu saved = *c;
+                    c->x[0] = live;
+                    guest_call(c, 0x7000f3b104ull);
+                    *c = saved;
+                    placed = true;
+                }
+            }
+        }
+        if (avl.af_s.splashes++ < 50 || coop_look_log())
+            LOG("[coop] fx: the other player went into the water: splash %s (fall speed %.3f%s; the figure had %.3f): handle %s%s\n", ok ? "fired" : "failed", v,
+                !vs_on ? ", SPLASHVS off" : v < -0.3f ? ", big" : v < -0.08f ? ", medium" : ", too slow: no splash", before,
+                live ? "live" : "empty", placed ? ", placed" : pos_on ? ", not placed" : ", SPLASHPOS off");
+    } else if (avl.af_s.vhold > 0 && fx_avatar_map.ui && fx_avatar_map.idx[VS] >= 0 && fx_avatar_map.ui == fx_user(a)) {
+        // (keep it a few frames: the effect may read the value in the game's own XLink update, after this frame)
+        avl.af_s.vhold--;
+        uint64_t ui = fx_avatar_map.ui;
+        int k = fx_avatar_map.idx[VS];
+        ST32(LD64(ui + 0x70) + (uint64_t)k * 4, avl.af_s.vbits);
+        ST64(ui + 0x68, LD64(ui + 0x68) | 1ull << (k & 63));
     }
     avl.af_s.swim = swim;
 }

@@ -280,7 +280,13 @@ static void apply_outfit(Cpu *c, uint64_t actor) {
 // Play an AS of the actor's AS list by name.
 #define A_STOP_AS 0x700149f1f0ull
 static uint64_t anim_mem;  // guest buffer for the name's SafeString (the game copies the name; reset on reboot)
+// (morph: the last argument of FUN_710149f250; 1 = blend in over the AS-to-AS interpolation frames of the game's table
+// (FUN_71014bac64 reads it at request +0x29), 0 = cut straight to the new AS, as the player's cancelled draw does)
+static void play_anim_lm(Cpu *c, uint64_t actor, const char *name, int slot, int layer, bool morph);
 static void play_anim_l(Cpu *c, uint64_t actor, const char *name, int slot, int layer) {
+    play_anim_lm(c, actor, name, slot, layer, true);
+}
+static void play_anim_lm(Cpu *c, uint64_t actor, const char *name, int slot, int layer, bool morph) {
     uint64_t as = LD64(actor + ACTOR_AS), mem;
     if (!as || strlen(name) >= 0xc0) return;
     if (!anim_mem) anim_mem = (uint64_t)(uintptr_t)hle_alloc(0x100);
@@ -292,7 +298,7 @@ static void play_anim_l(Cpu *c, uint64_t actor, const char *name, int slot, int 
     float m1 = -1.0f;
     memset(&c->v[0], 0, 16), memset(&c->v[1], 0, 16);
     memcpy(&c->v[0], &m1, 4), memcpy(&c->v[1], &m1, 4);
-    c->x[0] = as; c->x[1] = mem; c->x[2] = (uint64_t)slot; c->x[3] = (uint64_t)layer; c->x[4] = 1;
+    c->x[0] = as; c->x[1] = mem; c->x[2] = (uint64_t)slot; c->x[3] = (uint64_t)layer; c->x[4] = morph ? 1 : 0;
     guest_call(c, A_PLAY_AS);
     *c = saved;
 }
@@ -595,9 +601,16 @@ static struct {
     unsigned cf_last; bool cf_armed; uint8_t cf_seq_was; uint64_t cf_h;  // charge_fx
     uint64_t rp_refire_ns;                                          // ripple_frame
     bool fx_swim_fix;                                               // avatarfx.inc (per avatar, swapped)
-    struct { uint64_t actor; bool swim; unsigned splashes; } af_s;  // avatarfx_frame
+    struct { uint64_t actor; bool swim; unsigned splashes; float vmin; uint64_t vmin_t; int vhold; uint32_t vbits; } af_s;  // avatarfx_frame
     uint16_t st_was_as; uint8_t st_was_seq;                         // steps_frame
     uint16_t sw_was[2]; uint8_t sw_was_seq[2]; int sw_was_anim; uint8_t sw_was_anim_seq;  // swings_frame
+    uint16_t gs_was[COOP_AS_SLOTS * COOP_AS_LAYERS]; uint8_t gs_was_seq[COOP_AS_SLOTS * COOP_AS_LAYERS];  // gearsnd_frame
+    int gs_was_up; uint8_t gs_was_up_seq; uint64_t gs_ns[4];
+    uint64_t as_ns[4], glide_h; bool gliding;                       // actsnd_frame (PARTNERSND2)
+    uint16_t ac_was[COOP_AS_SLOTS * COOP_AS_LAYERS]; uint8_t ac_was_seq[COOP_AS_SLOTS * COOP_AS_LAYERS];
+    bool mg_on, mg_moving; float mg_tip[3]; uint64_t mg_h, mg_move_h, mg_ns, mg_still_ns;  // magne_snd_frame (PARTNERSND3)
+    uint8_t es_seq; bool es_had; int es_next; uint64_t es_start_ns, es_end_ns; uint8_t es_kind;  // eat_snd_frame
+    float cl_prev[4][3], cl_peak[4]; uint64_t cl_ns[4], cl_prev_ns; bool cl_have;
     int ss_was; uint64_t ice_h, fire_h, shock_h, shock_end_ns;                                           // status_frame
     uint32_t status_unit; bool fire_shown, ice_shown;
 } avl = {.sw_was_anim = -1};
@@ -713,6 +726,7 @@ void rt_coop_game_frame(void) {
     Cpu *gc = kernel_current_cpu();
     bool active = gc && coop_net_on() && code_matches();
     liveworld_frame(gc);  // (LIVEWORLD: the world keeps running in menus, co-op, setting)
+    if (active) lookvoice_pause_frame();  // (LVPAUSE, #116: the partner's look voice stops while a menu is open here)
     if (!active) __atomic_store_n(&lightning_mode, LIGHTNING_NATIVE, __ATOMIC_RELEASE);
     if (!active) hostsave_idle(gc);  // (118, HOSTSAVE: a SaveProhibition we set is cleared when co-op stops)
     {
@@ -792,6 +806,21 @@ void rt_coop_game_frame(void) {
             boltfx_frame(gc, &rs, have && rage < 1.0);  // (BOLTWARN, #31-a) a storm's warning sparks on the partner's gear
             avatarsnd_frame(gc, &rs, have);  // (2026-11-14) footsteps, swings, status effects (after the gear is placed)
             if (look_report) look_report = 0, look_log(&rs, have);
+        }
+        // (dev, moved before enemies_frame 2026-12-12: HITKIND reads a receiver there, as it finds a real sword hit)
+        if (inject_dev.actor) {  // `coop inject <actor> <damage> [kind]` (dev): fake a received hit
+            uint64_t a = inject_dev.actor;
+            inject_dev.actor = 0;
+            if (in_guest(a)) {
+                bool took = enemy_inject(a, inject_dev.damage, inject_dev.kind);
+                if (took && inject_dev.level > 0) ST32(LD64(a + ENEMY_RECEIVER) + 0x7c, (uint32_t)inject_dev.level);
+                if (!took) {  // (2026-12-01) no damage receiver here (a Stal head's own actor): write the life instead
+                    int32_t life = (int32_t)LD32(a + ENEMY_LIFE);
+                    ST32(a + ENEMY_LIFE, (uint32_t)(life > inject_dev.damage ? life - inject_dev.damage : 0));
+                }
+                LOG("[coop] inject %llx damage %d kind %d level %d (%s)\n", (unsigned long long)a, inject_dev.damage,
+                    inject_dev.kind, inject_dev.level, took ? "hit" : "no damage receiver: life written");
+            }
         }
         enemies_frame(gc);
         erag_frame(gc);  // (ENEMYRAG, after enemies_frame: this frame's follow moves) dying enemies' ragdoll poses
@@ -967,20 +996,6 @@ void rt_coop_game_frame(void) {
         if (in_guest(a)) {
             LOG("[coop] kill %llx: life %d -> 0\n", (unsigned long long)a, (int32_t)LD32(a + ENEMY_LIFE));
             ST32(a + ENEMY_LIFE, 0);
-        }
-    }
-    if (inject_dev.actor) {  // `coop inject <actor> <damage> [kind]` (dev): fake a received hit
-        uint64_t a = inject_dev.actor;
-        inject_dev.actor = 0;
-        if (in_guest(a)) {
-            bool took = enemy_inject(a, inject_dev.damage, inject_dev.kind);
-            if (took && inject_dev.level > 0) ST32(LD64(a + ENEMY_RECEIVER) + 0x7c, (uint32_t)inject_dev.level);
-            if (!took) {  // (2026-12-01) no damage receiver here (a Stal head's own actor): write the life instead
-                int32_t life = (int32_t)LD32(a + ENEMY_LIFE);
-                ST32(a + ENEMY_LIFE, (uint32_t)(life > inject_dev.damage ? life - inject_dev.damage : 0));
-            }
-            LOG("[coop] inject %llx damage %d kind %d level %d (%s)\n", (unsigned long long)a, inject_dev.damage,
-                inject_dev.kind, inject_dev.level, took ? "hit" : "no damage receiver: life written");
         }
     }
     if (flinch_dev_actor) {

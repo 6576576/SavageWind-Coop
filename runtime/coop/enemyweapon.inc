@@ -52,6 +52,23 @@ static struct EwState {
     uint64_t next_ns[EW_SLOTS];      // ... no new step before this
     int tries[EW_SLOTS];
     uint64_t wait_actor;             // (CAMPCRASH) the actor last logged as not ready yet (told once per copy)
+    // (EWLOOSE) slot 0's weapon out of the hand. We run it: where it lay still, what we sent.
+    float lo_last[3], lo_sent_p[3];
+    uint64_t lo_still_ns;
+    bool lo_sent;
+    // ... we follow it: what the other game said (lying at lo_pos / held), and our own copy's state
+    bool lo_have, lo_held, lo_told;
+    char lo_name[32];
+    float lo_pos[3], lo_rot[4];
+    uint64_t lo_ns, lo_loose_ns, lo_fix_ns, lo_rearm_ns;
+    int lo_rearms;
+    uint64_t lo_new, lo_new_ns;      // ... (dev EWREARM=1) a weapon made for our copy, equipped once it is set up
+    uint32_t lo_new_id;
+    uint64_t lo_hold;                // ... our copy's loose weapon, kept on its hand bone every frame (0: none)
+    uint64_t lo_empty_ns;            // ... since when our copy's slot 0 is empty while the owner's holds one
+    uint64_t lo_ground;              // ... our copy's weapon that left its slot, lying where the owner's lies (0: none)
+    uint32_t lo_ground_id;
+    uint32_t lo_hold_id;
 } ew[ENEMY_TABLE];
 static struct { uint32_t hash; uint8_t slot; char name[32]; } ew_pending[32];  // (received before it was attached)
 static uint64_t ew_mem;  // guest memory for the weapon's name (reset on reboot)
@@ -115,8 +132,25 @@ static bool ew_ready(uint64_t a, char *why, size_t cap) {
     if (why) snprintf(why, cap, "%s", r ? r : "");
     return !r;
 }
+static uint64_t ew_create(Cpu *c, uint64_t a, int k, const char *name);
+static bool ew_equip(Cpu *c, uint64_t a, int k, uint64_t w) {
+    Cpu saved = *c;
+    c->x[0] = a; c->x[1] = (uint64_t)k; c->x[2] = w; c->x[3] = 0; c->x[4] = 0;
+    guest_call(c, A_EQUIP_WEAPON);
+    bool ok = c->x[0] & 1;
+    *c = saved;
+    return ok;
+}
 // Give enemy a weapon by name in slot k, as its map equipment is given. false: not given.
 static bool ew_give(Cpu *c, uint64_t a, int k, const char *name) {
+    uint64_t w = ew_create(c, a, k, name);
+    if (!w) return false;
+    bool ok = ew_equip(c, a, k, w);
+    if (!ok) ew_delete(c, w);
+    return ok;
+}
+// Make the weapon (not equipped yet); 0: not made.
+static uint64_t ew_create(Cpu *c, uint64_t a, int k, const char *name) {
     uint64_t vt = LD64(a), heap = LD64(LD64(LD64(A_HEAPS_SLOT)) + 0x28);
     const char *nr = ew_not_ready(a);  // (CAMPCRASH)
     if (nr && ewready_on()) return false;
@@ -135,13 +169,7 @@ static bool ew_give(Cpu *c, uint64_t a, int k, const char *name) {
     guest_call(c, A_CREATE_WEAPON);
     uint64_t w = c->x[0];
     *c = saved;
-    if (!in_guest(w)) return false;
-    c->x[0] = a; c->x[1] = (uint64_t)k; c->x[2] = w; c->x[3] = 0; c->x[4] = 0;
-    guest_call(c, A_EQUIP_WEAPON);
-    bool ok = c->x[0] & 1;
-    *c = saved;
-    if (!ok) ew_delete(c, w);
-    return ok;
+    return in_guest(w) ? w : 0;
 }
 
 // (gate.inc world_event_from) COOP_EV_ENEMY_WEAPON: what the other game's enemy holds now.
@@ -248,9 +276,333 @@ static void ew_gone_frame(Cpu *c, uint64_t now) {
     ew_gone_n = n;
 }
 
+// ---- (126, EWLOOSE; GitHub #111 bug 4, FairoxSama's video 3:04: "The stick doesn't fall in the same place ... the enemy
+// picks up its weapon twice in two different locations") An enemy's weapon can fall out of its hand while its slot
+// still names it: the game keeps the link while it lies there (probe_ewkind 2026-12-12: a hit on the FOLLOWING copy -
+// the player whose game does not run it hits it - threw its club 3.7 m mid JumpAttack; it lay there while the copy
+// fought on empty-handed, the owner's still in its hand; no "dropped" was ever sent, as in FairoxSama's logs). Each game's
+// own physics puts it somewhere else. A held weapon sits on the hand bone (Weapon_R / Weapon_L: 0.00 m, foe melee);
+// over EWLOOSE_M from both it is loose. So:
+//  - the game that runs the enemy sends where its loose slot-0 weapon lies once it is still (EWLOOSE_STILL_NS; again
+//    when it moved EWLOOSE_FIX_M) and when it is back in the hand (COOP_EV_ENEMY_WEAPON_REST);
+//  - the other game puts its own loose copy there (RigidBody setTransform, as FRUITONE); one the game unlinked from the
+//    copy's slot meanwhile is put there too and deleted once the owner's is back in its hand;
+//  - when the copy's weapon lies loose but the owner's is held (or nothing was said: it never fell there), it is
+//    carried on the copy's hand bone every frame (ew_hold_frame) after EWLOOSE_REARM_NS. Equipping it again was tried
+//    (2026-12-12): a new weapon made and equipped on a following copy stays where it was made (its AI is off), and the
+//    same weapon equipped again binds at once but is linked twice (dev SAVAGEWIND_COOP_EWREARM=1 / 2);
+//  - the game may unlink a carried weapon (seen within ~10 s): the orphan is deleted and, with the copy's slot empty
+//    EWLOOSE_EMPTY_NS while the owner's holds one, WEAPONSYNC gives it anew (then carried the same way).
+// Tests (probe_ewloose / probe_ewboth, dev hits on the copies): the copy's club lay loose 100% of 30-40 s after a hit
+// with EWLOOSE=0, 5-7% (at most ~1 s) with it; both games' clubs knocked out: 1.4 m apart to the end with EWLOOSE=0,
+// the same spot with it. Limits: an owner's enemy that drops while the copy keeps it in its hand: the copy keeps it
+// (told once). Repeated dev "kind 4" hits on a following copy crash the game in the AI (0x70008490a4) with or without
+// EWLOOSE (probe only; not seen in play). SAVAGEWIND_COOP_EWLOOSE=0: off (both sides).
+#define EWLOOSE_M 0.5f
+#define EWLOOSE_STILL_M 0.03f
+#define EWLOOSE_FIX_M 0.3f
+#define EWLOOSE_STILL_NS 500000000ull
+#define EWLOOSE_REARM_NS 600000000ull
+#define EWLOOSE_HELD_NS 300000000ull
+#define EWLOOSE_KEEP_NS 60000000000ull
+#define EWLOOSE_EQUIP_NS 250000000ull
+#define EWLOOSE_EMPTY_NS 1000000000ull
+static bool ewloose_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_EWLOOSE", &c);
+}
+static int ewrearm_mode(void) {  // (dev) SAVAGEWIND_COOP_EWREARM=1: delete + give anew; else equip the same one again
+    static int m = -1;
+    if (m < 0) m = getenv("SAVAGEWIND_COOP_EWREARM") ? atoi(getenv("SAVAGEWIND_COOP_EWREARM")) : 0;
+    return m;
+}
+// How far weapon w is from enemy a's hand bones (the nearer one); -1: no bone found.
+static float ew_hand_dist(Cpu *c, uint64_t a, uint64_t w) {
+    const float *wm = (const float *)(uintptr_t)(w + ACTOR_MTX);
+    float best = -1, hb[12];
+    static const char *const bones[] = {"Weapon_R", "Weapon_L"};
+    for (int i = 0; i < 2; i++) {
+        if (!bone_matrix(c, a, bones[i], hb)) continue;
+        float dx = wm[3] - hb[3], dy = wm[7] - hb[7], dz = wm[11] - hb[11], d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (best < 0 || d < best) best = d;
+    }
+    return best;
+}
+static void ew_place(Cpu *c, uint64_t w, const float pos[3], const float rot[4]) {
+    float m[12];
+    static const float zero[3] = {0, 0, 0};
+    quat_mtx(rot, pos, m);
+    uint64_t rb = actor_rb(w);
+    if (rb) {
+        rb_set_transform(c, rb, m);
+        rb_set_linvel(c, rb, zero);
+        rb_set_angvel(c, rb, zero);
+    } else {
+        memcpy((void *)(uintptr_t)(w + ACTOR_MTX), m, sizeof m);
+    }
+}
+static bool ew_alive(uint64_t w, uint32_t id) { return in_guest(w) && LD32(w + PROC_ID) == id && LD8(w + PROC_STATE) != 3; }
+static void ewloose_event(const uint8_t *data, int len) {
+    CoopEnemyWeaponRest e;
+    if (len != (int)sizeof e) return;
+    memcpy(&e, data, sizeof e);
+    if (!coop_enemy_weapon_rest_ok(&e)) { LOG("[coop] ewloose: a bad event dropped\n"); return; }
+    if (!weaponsync_on() || !ewloose_on()) return;
+    for (int i = 0; i < enemy_count; i++)
+        if (enemies[i].hash == e.hash) {
+            struct EwState *s = ew_of(i);
+            s->lo_have = true, s->lo_held = e.held, s->lo_ns = plat_now_ns(), s->lo_told = false, s->lo_fix_ns = 0;
+            snprintf(s->lo_name, sizeof s->lo_name, "%s", e.name);
+            memcpy(s->lo_pos, e.pos, sizeof s->lo_pos), memcpy(s->lo_rot, e.rot, sizeof s->lo_rot);
+            if (e.held) LOG("[coop] ewloose: %s %u's %s is back in its hand in the other game\n", enemies[i].name, e.hash, e.name);
+            else LOG("[coop] ewloose: %s %u's %s lies at %.2f %.2f %.2f in the other game\n", enemies[i].name, e.hash, e.name,
+                     e.pos[0], e.pos[1], e.pos[2]);
+            return;
+        }
+}
+static void ewloose_send(struct Enemy *e, struct EwState *s, const char *name, bool held, const float p[3], const float q[4]) {
+    CoopEnemyWeaponRest ev = {0};
+    ev.hash = e->hash, ev.held = held;
+    memcpy(ev.name, name, strlen(name));
+    if (!held) memcpy(ev.pos, p, sizeof ev.pos), memcpy(ev.rot, q, sizeof ev.rot);
+    if (!coop_enemy_weapon_rest_ok(&ev) || !coop_net_send_event(COOP_EV_ENEMY_WEAPON_REST, &ev, sizeof ev)) return;
+    s->lo_sent = !held;
+    if (!held) memcpy(s->lo_sent_p, p, sizeof s->lo_sent_p);
+    if (held) LOG("[coop] ewloose: %s %u's %s is back in its hand: sent\n", e->name, e->hash, name);
+    else LOG("[coop] ewloose: %s %u's %s fell out of its hand, lies at %.2f %.2f %.2f: sent\n", e->name, e->hash, name,
+             p[0], p[1], p[2]);
+}
+// We run enemy e: watch its slot-0 weapon w (name nm).
+static void ewloose_owner(Cpu *c, struct Enemy *e, struct EwState *s, uint64_t w, const char *nm, uint64_t now) {
+    if (!w) { s->lo_sent = false, s->lo_still_ns = 0; return; }
+    const float *wm = (const float *)(uintptr_t)(w + ACTOR_MTX);
+    float p[3] = {wm[3], wm[7], wm[11]}, hd = ew_hand_dist(c, e->actor, w);
+    bool still = dist3(p, s->lo_last) < EWLOOSE_STILL_M;
+    memcpy(s->lo_last, p, sizeof p);
+    if (!still) s->lo_still_ns = 0;
+    else if (!s->lo_still_ns) s->lo_still_ns = now;
+    if (hd < 0) return;  // (no hand bone: nothing to tell)
+    if (hd <= EWLOOSE_M) {
+        if (s->lo_sent) ewloose_send(e, s, nm, true, NULL, NULL);
+        return;
+    }
+    if (!s->lo_still_ns || now - s->lo_still_ns < EWLOOSE_STILL_NS) return;
+    if (s->lo_sent && dist3(p, s->lo_sent_p) <= EWLOOSE_FIX_M) return;
+    float q[4];
+    mtx_quat(wm, q);
+    ewloose_send(e, s, nm, false, p, q);
+}
+// We follow enemy e: our copy's slot-0 weapon w (name nm). true: we deleted it (the WEAPONSYNC step gives it anew).
+static bool ewloose_follower(Cpu *c, struct Enemy *e, struct EwState *s, uint64_t w, const char *nm, uint64_t now) {
+    if (s->lo_new) {
+        if (now < s->lo_new_ns) return true;
+        uint64_t nw = s->lo_new;
+        s->lo_new = 0;
+        bool alive = in_guest(nw) && LD32(nw + PROC_ID) == s->lo_new_id && LD8(nw + PROC_STATE) != 3;
+        bool ok = alive && !w && ew_equip(c, e->actor, 0, nw);
+        if (alive && !ok) ew_delete(c, nw);
+        LOG("[coop] ewloose: %s %u: the new weapon %s\n", e->name, e->hash,
+            ok ? "equipped" : !alive ? "was gone" : w ? "not needed (the slot holds one)" : "NOT equipped (deleted)");
+        return true;
+    }
+    if (s->lo_ground) {  // (our copy's weapon that left its slot, lying where the owner's lies)
+        bool there = s->lo_have && !s->lo_held && now - s->lo_ns < EWLOOSE_KEEP_NS;
+        if (!ew_alive(s->lo_ground, s->lo_ground_id)) {
+            s->lo_ground = 0;
+        } else if (!there || w) {
+            ew_delete(c, s->lo_ground);
+            LOG("[coop] ewloose: %s %u: our lying copy of its weapon deleted (%s)\n", e->name, e->hash,
+                w ? "our copy holds one again" : "the other game's is back in its hand");
+            s->lo_ground = 0;
+        } else {
+            const float *gm = (const float *)(uintptr_t)(s->lo_ground + ACTOR_MTX);
+            float gp[3] = {gm[3], gm[7], gm[11]};
+            if (dist3(gp, s->lo_pos) > EWLOOSE_FIX_M && now >= s->lo_fix_ns) {
+                ew_place(c, s->lo_ground, s->lo_pos, s->lo_rot);
+                s->lo_fix_ns = now + 1000000000ull;
+            }
+        }
+    }
+    if (!w) {
+        s->lo_loose_ns = 0;
+        // (ewl4) our copy's slot emptied while the owner's holds one (nothing dropped there): WEAPONSYNC gives it anew
+        bool lying_there = s->lo_have && !s->lo_held && now - s->lo_ns < EWLOOSE_KEEP_NS;
+        if (s->want[0][0] && !s->want_set[0] && !lying_there && now >= s->lo_rearm_ns) {
+            if (!s->lo_empty_ns) s->lo_empty_ns = now;
+            if (now - s->lo_empty_ns >= EWLOOSE_EMPTY_NS) {
+                s->lo_empty_ns = 0, s->lo_rearm_ns = now + 4000000000ull;
+                s->want_set[0] = true, s->tries[0] = 0, s->next_ns[0] = 0;
+                LOG("[coop] ewloose: %s %u: our copy holds nothing, the other game's holds %s: given again\n", e->name,
+                    e->hash, s->want[0]);
+            }
+        }
+        return false;
+    }
+    s->lo_empty_ns = 0;
+    float hd = ew_hand_dist(c, e->actor, w);
+    if (hd < 0) return false;
+    bool loose = hd > EWLOOSE_M;
+    bool lying_there = s->lo_have && !s->lo_held && !strcmp(s->lo_name, nm) && now - s->lo_ns < EWLOOSE_KEEP_NS;
+    if (!loose) {
+        s->lo_loose_ns = 0;
+        if (lying_there && !s->lo_told) {
+            s->lo_told = true;
+            LOG("[coop] ewloose: %s %u's %s lies on the ground in the other game; ours is still in its hand (kept)\n",
+                e->name, e->hash, nm);
+        }
+        return false;
+    }
+    if (!s->lo_loose_ns) s->lo_loose_ns = now;
+    const float *wm = (const float *)(uintptr_t)(w + ACTOR_MTX);
+    float p[3] = {wm[3], wm[7], wm[11]};
+    if (lying_there) {
+        if (s->lo_hold) {
+            s->lo_hold = 0;
+            LOG("[coop] ewloose: %s %u: it lies on the ground in the other game: no longer carried\n", e->name, e->hash);
+        }
+        float d = dist3(p, s->lo_pos);
+        if (d <= EWLOOSE_FIX_M || now < s->lo_fix_ns) return false;
+        ew_place(c, w, s->lo_pos, s->lo_rot);
+        s->lo_fix_ns = now + 1000000000ull;
+        LOG("[coop] ewloose: %s %u's %s put where it lies in the other game: %.2f %.2f %.2f (ours was %.2f m away)\n",
+            e->name, e->hash, nm, s->lo_pos[0], s->lo_pos[1], s->lo_pos[2], d);
+        return false;
+    }
+    // (the owner's is held, or it never fell there) arm our copy again
+    bool held_said = s->lo_have && s->lo_held && now - s->lo_ns < 3000000000ull;
+    if (s->lo_hold == w) return false;  // (carried already)
+    if (now - s->lo_loose_ns < (held_said ? EWLOOSE_HELD_NS : EWLOOSE_REARM_NS) || now < s->lo_rearm_ns) return false;
+    if (ewrearm_mode() && s->lo_rearms >= 6) return false;
+    s->lo_rearms++, s->lo_rearm_ns = now + 4000000000ull, s->lo_loose_ns = 0;
+    if (ewrearm_mode() == 1) {  // (dev: delete it and make a new one, as WEAPONSYNC gives)
+        ew_delete(c, w);
+        if (strcmp(s->want[0], nm)) snprintf(s->want[0], sizeof s->want[0], "%s", nm);
+        s->want_set[0] = true, s->tries[0] = 0, s->next_ns[0] = now + EW_DELETE_WAIT_NS;
+        LOG("[coop] ewloose: %s %u: our copy's %s lay %.2f m from its hand (%s): deleted, given to it again\n", e->name,
+            e->hash, nm, hd, held_said ? "held in the other game" : "never dropped there");
+        return true;
+    }
+    if (ewrearm_mode() == 2) {  // (dev; 2026-12-12 ewl2: the host crashed at the next knock-out: linked twice)
+        bool ok = ew_equip(c, e->actor, 0, w);
+        LOG("[coop] ewloose: %s %u: our copy's %s lay %.2f m from its hand: equipped again (%s)\n", e->name, e->hash, nm,
+            hd, ok ? "ok" : "refused");
+        return false;
+    }
+    if (ewrearm_mode() == 0) {
+        // (2026-12-12 ewl1-ewl3: a weapon made and equipped on a following copy stays where it was made - its AI is
+        // off; the same one equipped again binds at once but the next knock-out crashed the game, linked twice) So
+        // ours is carried on the hand bone every frame (ew_hold_frame) while the owner's is held: no new link.
+        s->lo_hold = w, s->lo_hold_id = LD32(w + PROC_ID);
+        LOG("[coop] ewloose: %s %u: our copy's %s lay %.2f m from its hand (%s): kept on its hand\n", e->name, e->hash,
+            nm, hd, held_said ? "held in the other game" : "never dropped there");
+        return false;
+    }
+    uint64_t nw = ew_create(c, e->actor, 0, nm);
+    ew_delete(c, w);
+    s->lo_new = nw, s->lo_new_ns = now + EWLOOSE_EQUIP_NS, s->lo_new_id = nw ? LD32(nw + PROC_ID) : 0;
+    LOG("[coop] ewloose: %s %u: our copy's %s lay %.2f m from its hand (%s): a new one made (%s), equipped soon\n",
+        e->name, e->hash, nm, hd, held_said ? "held in the other game" : "never dropped there", nw ? "ok" : "NOT made");
+    return true;
+}
+
+// (dev, #111 bug 4) `coop ewnear`: every weapon actor within 30 m of our Link: name, place, held by one of our enemies
+static volatile int ew_near_pending;
+struct EwNear { const float *me; int n; };
+static void ew_near_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
+    struct EwNear *x = ctx;
+    const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
+    float dx = m[3] - x->me[0], dy = m[7] - x->me[1], dz = m[11] - x->me[2], d = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!(d < 30.0f) || x->n++ > 40) return;
+    // (the enemy whose slot links it, and how far it is from that enemy: a knocked-down enemy may keep the link while
+    // its weapon lies on the ground)
+    char n[32], who[96] = " lying";
+    for (int i = 0; i < enemy_count; i++)
+        for (int k = 0; enemies[i].actor && k < EW_SLOTS; k++)
+            if (ew_weapon(enemies[i].actor, k, n, sizeof n) == a) {
+                const float *em = (const float *)(uintptr_t)(enemies[i].actor + ACTOR_MTX);
+                float ex = m[3] - em[3], ey = m[7] - em[7], ez = m[11] - em[11];
+                snprintf(who, sizeof who, " in slot %d of %u %llx (%.2f m from it)%s", k, enemies[i].hash,
+                         (unsigned long long)enemies[i].actor, sqrtf(ex * ex + ey * ey + ez * ez),
+                         enemies[i].following ? " following" : enemies[i].mine ? " ours" : "");
+            }
+    LOG("[coop] ewnear %s %u at %.2f %.2f %.2f (%.1f m)%s\n", name, actor_hash(c, a), m[3], m[7], m[11], d, who);
+}
+// (dev, #111 bug 4) `coop ewtrace <s>`: every 6th frame, each loaded enemy's slot-0 weapon: its distance from the
+// enemy, its place and the enemy's AS (is a knocked-down enemy's weapon still in its hand?)
+static volatile int ew_trace_frames;
+static void ew_trace_frame(Cpu *c) {
+    static unsigned n;
+    if (ew_trace_frames <= 0 || !local_in_world()) return;
+    ew_trace_frames--;
+    if (n++ % 6) return;
+    for (int i = 0; i < enemy_count; i++) {
+        uint64_t a = enemies[i].actor;
+        char nm[32];
+        uint64_t w = a && in_guest(a) ? ew_weapon(a, 0, nm, sizeof nm) : 0;
+        if (!w) continue;
+        const float *em = (const float *)(uintptr_t)(a + ACTOR_MTX), *wm = (const float *)(uintptr_t)(w + ACTOR_MTX);
+        float dx = wm[3] - em[3], dy = wm[7] - em[7], dz = wm[11] - em[11];
+        uint64_t rec = as_layer_rec(a, 0, 0);
+        LOG("[coop] ewtrace %u %s %.2f m from it, hand %.2f, at %.2f %.2f %.2f, enemy at %.2f %.2f %.2f AS %s%s\n",
+            enemies[i].hash, nm, sqrtf(dx * dx + dy * dy + dz * dz), ew_hand_dist(c, a, w), wm[3], wm[7], wm[11], em[3],
+            em[7], em[11], rec ? as_layer_name(rec) : "-", enemies[i].mine ? " ours" : " following");
+    }
+}
+// (EWLOOSE) every frame: our following copies' carried weapons onto their hand bone (Weapon_R; Weapon_L if none)
+static void ew_hold_frame(Cpu *c) {
+    if (!ewloose_on() || !local_in_world()) return;
+    for (int i = 0; i < enemy_count && i < ENEMY_TABLE; i++) {
+        struct EwState *s = &ew[i];
+        if (!s->lo_hold || s->hash != enemies[i].hash) continue;
+        struct Enemy *e = &enemies[i];
+        uint64_t w = s->lo_hold;
+        char nm[32];
+        bool ok = e->actor && e->following && !e->mine && enemy_alive(e) && in_guest(w) && LD32(w + PROC_ID) == s->lo_hold_id &&
+                  LD8(w + PROC_STATE) != 3 && ew_weapon(e->actor, 0, nm, sizeof nm) == w;
+        float hb[12];
+        if (ok && !bone_matrix(c, e->actor, "Weapon_R", hb) && !bone_matrix(c, e->actor, "Weapon_L", hb)) ok = false;
+        if (!ok) {
+            // (ewl4: the game unlinked the carried one from the copy's slot; it lay there to be picked up) a weapon of
+            // ours no enemy holds any more goes, while we still follow that enemy (WEAPONSYNC gives the copy anew)
+            bool orphan = e->following && !e->mine && enemy_alive(e) && ew_alive(w, s->lo_hold_id) && !ew_held(w);
+            bool there = s->lo_have && !s->lo_held && plat_now_ns() - s->lo_ns < EWLOOSE_KEEP_NS;
+            if (orphan && there && !s->lo_ground) {  // (the owner's lies: ours lies at the same spot)
+                ew_place(c, w, s->lo_pos, s->lo_rot);
+                s->lo_ground = w, s->lo_ground_id = s->lo_hold_id;
+            } else if (orphan) {
+                ew_delete(c, w);
+            }
+            LOG("[coop] ewloose: %s %u: its weapon no longer carried (%s)%s\n", e->name, e->hash,
+                !e->following || e->mine ? "we run it now" : !enemy_alive(e) ? "it died" : "the weapon changed",
+                !orphan ? "" : there && s->lo_ground == w ? ": put where the other game's lies" : ": the loose one deleted");
+            s->lo_hold = 0;
+            continue;
+        }
+        static const float zero[3] = {0, 0, 0};
+        uint64_t rb = actor_rb(w);
+        if (rb) {
+            rb_set_transform(c, rb, hb);
+            rb_set_linvel(c, rb, zero);
+            rb_set_angvel(c, rb, zero);
+        } else {
+            memcpy((void *)(uintptr_t)(w + ACTOR_MTX), hb, sizeof hb);
+        }
+    }
+}
+static void ew_near_frame(Cpu *c) {
+    ew_trace_frame(c);
+    ew_hold_frame(c);
+    if (!ew_near_pending || !local_in_world()) return;
+    ew_near_pending = 0;
+    struct EwNear x = {(const float *)(uintptr_t)(player_info_ptr() + 0x88), 0};
+    walk_actors(c, ew_weapon_name, ew_near_seen, &x);
+    LOG("[coop] ewnear: %d weapons within 30 m\n", x.n);
+}
+
 static void enemyweapon_frame(Cpu *c) {
     static uint64_t scan_ns;
     uint64_t now = plat_now_ns();
+    ew_near_frame(c);
     // (review 2026-12-05: it makes and deletes actors - only with our world loaded and no event / load running)
     if (!weaponsync_on() || !coop_net_on() || now < scan_ns || !local_in_world() || spawn_hold()) return;
     scan_ns = now + EW_SCAN_NS;
@@ -296,6 +648,7 @@ static void enemyweapon_frame(Cpu *c) {
             s->peer_loaded = loaded;
             for (int k = 0; k < EW_SLOTS; k++) {
                 uint64_t w = ew_weapon(e->actor, k, cur, sizeof cur);
+                if (k == 0 && ewloose_on()) ewloose_owner(c, e, s, w, cur, now);
                 // (WEAPONTAKE) the other game's enemy got a weapon after our last send and ours has none: give it
                 if (s->want_set[k] && weapontake_on() && !w && s->want[k][0] && s->want_ns[k] > s->sent_ns[k] &&
                     now >= s->next_ns[k] && s->tries[k] < EW_TRIES) {
@@ -314,6 +667,10 @@ static void enemyweapon_frame(Cpu *c) {
             continue;
         }
         if (!e->following) continue;
+        if (ewloose_on()) {
+            uint64_t w0 = ew_weapon(e->actor, 0, cur, sizeof cur);
+            if (ewloose_follower(c, e, s, w0, cur, now)) continue;
+        }
         for (int k = 0; k < EW_SLOTS; k++) {
             if (!s->want_set[k] || now < s->next_ns[k]) continue;
             uint64_t w = ew_weapon(e->actor, k, cur, sizeof cur);

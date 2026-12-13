@@ -1097,7 +1097,11 @@ static void sinv_start_inv_snapshot(uint64_t now, bool req_peer) {
 // flags, so these were never shared (the old Location_MapTower entries read them as bools: never set). With Shared
 // progression, a place found here goes to the partner (EV_WORLD with its name, no protocol change; older versions
 // ignore it), who raises a 0 to 1; the progression reconciliation sends every found one. SAVAGEWIND_COOP_SHARELOC=0: off.
-#define SINV_LOC_N (136 + 15)
+// (BEASTTRAVEL, 2026-12-11, GitHub #114: "the Divine Beast doesn't appear on my friend's map") The four Divine
+// Beasts' markers (Location_Remains<Beast>, the map's LocationMarker SaveFlag) are shared the same way (151..154).
+#define SINV_LOC_BEAST 151
+#define SINV_LOC_N (136 + 15 + 4)
+static const char *const sinv_beast_names[4] = {"Water", "Fire", "Wind", "Electric"};
 static bool sinv_loc_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_SHARELOC", &on);
@@ -1105,13 +1109,19 @@ static bool sinv_loc_on(void) {
 static bool sinv_loc_name(int i, char *out, size_t n) {
     if (i < 0 || i >= SINV_LOC_N) return false;
     if (i < 136) snprintf(out, n, "Location_Dungeon%03d", i);
-    else snprintf(out, n, "Location_MapTower%02d", i - 136 + 1);
+    else if (i < SINV_LOC_BEAST) snprintf(out, n, "Location_MapTower%02d", i - 136 + 1);
+    else snprintf(out, n, "Location_Remains%s", sinv_beast_names[i - SINV_LOC_BEAST]);
     return true;
 }
 // The index of a received name, or -1 (exact "Location_DungeonNNN" 000..135 / "Location_MapTowerNN" 01..15).
 static int sinv_loc_index(const char *f) {
     const char *p;
     int digits, base, lo, hi;
+    if (!strncmp(f, "Location_Remains", 16)) {
+        for (int b = 0; b < 4; b++)
+            if (!strcmp(f + 16, sinv_beast_names[b])) return SINV_LOC_BEAST + b;
+        return -1;
+    }
     if (!strncmp(f, "Location_Dungeon", 16)) p = f + 16, digits = 3, base = 0, lo = 0, hi = 135;
     else if (!strncmp(f, "Location_MapTower", 17)) p = f + 17, digits = 2, base = 136 - 1, lo = 1, hi = 15;
     else return -1;
@@ -1178,10 +1188,16 @@ static void sinv_loc_frame(Cpu *c) {
 // three upgrades go the same way. Buying one only turns its flag on (Demo032_0), and Purah's shop asks the same flags
 // (Npc_AncientDoctor), so the partner is not offered it again. An upgrade waits until its plain rune is here.
 // SAVAGEWIND_COOP_RUNEUP=0: off.
-#define SINV_RUNEUP_FIRST (136 + 3)
+// (BEASTTRAVEL, 2026-12-11, GitHub #114: "my friend can't join me ... so they can't teleport to it") A Divine
+// Beast's travel point (DgnObj_WarpPoint_Remains) is on with Enter_Remains<Beast> (its LinkTagAnd's SaveFlag, set
+// when a player first boards it). That flag went only to a partner inside the same beast or near (gate.inc); a
+// partner outside never got it. Now it is a travel point like a shrine's. SAVAGEWIND_COOP_BEASTTRAVEL=0: off.
+#define SINV_BEAST_FIRST (136 + 3)
+#define SINV_RUNEUP_FIRST (136 + 3 + 4)
 #define SINV_TRAVEL_N (SINV_RUNEUP_FIRST + 3)
 #define SINV_TRAVEL_HOLD_NS 20000000000ull
 static const char *const sinv_travel_more[] = {"Open_HatenoLabo", "Open_AncientLabo", "Open_StartPoint",
+    "Enter_RemainsWater", "Enter_RemainsFire", "Enter_RemainsWind", "Enter_RemainsElectric",
     "IsGet_Obj_RemoteBombLv2", "IsGet_Obj_StopTimerLv2", "IsGet_Obj_SheikSensorLv2"};
 static const char *const sinv_runeup_base[] = {"IsGet_Obj_RemoteBomb", "IsGet_Obj_StopTimer", "IsGet_Obj_SheikSensor"};
 static bool sinv_runeup_on(void) {
@@ -1197,10 +1213,16 @@ static void sinv_travel_name(int i, char *out, size_t n) {
     if (i < 136) snprintf(out, n, "Open_Dungeon%03d", i);
     else snprintf(out, n, "%s", sinv_travel_more[i - 136]);
 }
+static bool sinv_beasttravel_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_BEASTTRAVEL", &on);
+}
+static bool sinv_travel_skip(int i) { return i >= SINV_BEAST_FIRST && i < SINV_RUNEUP_FIRST && !sinv_beasttravel_on(); }
 static int sinv_travel_index(const char *f) {
-    if (strncmp(f, "Open_", 5) && strncmp(f, "IsGet_Obj_", 10)) return -1;
+    if (strncmp(f, "Open_", 5) && strncmp(f, "IsGet_Obj_", 10) && strncmp(f, "Enter_Remains", 13)) return -1;
     char name[40];
     for (int i = 0; i < sinv_travel_n(); i++) {
+        if (sinv_travel_skip(i)) continue;
         sinv_travel_name(i, name, sizeof name);
         if (!strcmp(f, name)) return i;
     }
@@ -1244,7 +1266,7 @@ static void sinv_travel_frame(Cpu *c, uint64_t now) {
         int i = strav.scan;
         strav.scan = (strav.scan + 1) % sinv_travel_n();
         if (!strav.scan) strav.rounds++;
-        if (strav.known[i]) continue;
+        if (strav.known[i] || sinv_travel_skip(i)) continue;
         sinv_travel_name(i, flag, sizeof flag);
         if (gdt_get_bool(flag) != 1) continue;
         strav.known[i] = 1;
@@ -1282,6 +1304,7 @@ static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
         if (sinv_loc_name(i, flag, sizeof flag) && gdt_get_s32(flag, &seen) && seen > 0)
             snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
     for (int i = 0; i < sinv_travel_n() && sinv_travel_on() && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++) {  // (FARTRAVEL)
+        if (sinv_travel_skip(i)) continue;
         sinv_travel_name(i, flag, sizeof flag);
         if (gdt_get_bool(flag) == 1) snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
     }

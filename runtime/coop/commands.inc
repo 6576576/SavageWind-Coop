@@ -750,6 +750,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued (see the log: [coop] inject ...)");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "ewtrace")) {  // (dev, #111 bug 4) enemies' slot-0 weapon distance, <s> seconds
+        ew_trace_frames = (int)(atof(argv[2]) * 60);
+        control_field_str(r, "state", "queued (see the log: [coop] ewtrace ...)");
+        return;
+    }
+    if (argc == 2 && !strcmp(argv[1], "ewnear")) {  // (dev, #111 bug 4; enemyweapon.inc) weapons within 30 m, to the log
+        ew_near_pending = 1;
+        control_field_str(r, "state", "queued (see the log: [coop] ewnear ...)");
+        return;
+    }
     if (argc == 3 && !strcmp(argv[1], "ewdormant") && !strncmp(argv[2], "Weapon_", 7) && strlen(argv[2]) < 32) {
         snprintf(ew_dormant_dev, sizeof ew_dormant_dev, "%s", argv[2]);  // (dev, CAMPCRASH; enemyweapon.inc)
         ew_dormant_pending = 1;
@@ -1352,8 +1362,9 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         const char *key = argc == 4 ? argv[3] : argv[2];
         if (strlen(key) >= sizeof snd_dev.key) { control_fail(r, "Name too long"); return; }
         snd_dev.what = argc == 3 ? (!strcmp(argv[2], "props") ? SND_DEV_PROPS : !strcmp(argv[2], "step") ? SND_DEV_STEP : SND_DEV_KEY)
-                     : !strcmp(argv[2], "both") ? SND_DEV_BOTH : !strcmp(argv[2], "swing") ? SND_DEV_SWING : -1;
-        if (snd_dev.what < 0) { control_fail(r, "coop snd <key> | both <key> | props | step | swing <key>"); return; }
+                     : !strcmp(argv[2], "both") ? SND_DEV_BOTH : !strcmp(argv[2], "swing") ? SND_DEV_SWING
+                     : !strcmp(argv[2], "gear") ? SND_DEV_GEAR : !strcmp(argv[2], "react") ? SND_DEV_REACT : -1;
+        if (snd_dev.what < 0) { control_fail(r, "coop snd <key> | both <key> | props | step | swing <key> | gear <key> | react <key>"); return; }
         snprintf(snd_dev.key, sizeof snd_dev.key, "%s", key);
         snd_dev.pending = 1;
         control_field_str(r, "state", "queued (see the log: [coop] snd ...)");

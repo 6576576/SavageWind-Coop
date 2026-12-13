@@ -1,5 +1,43 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.3 (2026-12-13)
+
+For Savage Wind 0.7.1-beta.1. **Everyone in the room needs 0.6.3**: co-op protocol 126, so it doesn't connect to 0.6.2
+or older. Everyone's co-op files are rebuilt once at the next start (new partner sounds).
+
+#### Added
+- **You hear more of your partner (#112)**: their bow (drawing, shooting), shield blocks and parries, paraglider (open,
+  close, the wind while gliding), climbing grabs, item pickups, remote bombs (appearing, the hum while held), Magnesis
+  (grab, moving, release) and eating. On split screen with "shared speakers" most of these were silent while you were
+  close together. Checked through the game's sound log in tests; not listened to in a real game yet.
+- **Your partner's sword swings show their white blade trail (#112)**: before, only charged attacks did. Spear
+  thrusts show their thrust streak too, and trails fade out instead of vanishing.
+- **Divine Beasts with Shared progression (#114)**: a beast one of you boards shows on the other's map, and its
+  travel point works for them.
+- **Chests in Live World (#113)**: with "Live world in menus", opening a chest no longer freezes the enemies; a hit
+  during the opening follows "Hits in menus".
+
+#### Fixed
+- **Crash with the Fierce Deity mask in a tunic colour (#99, #115)**: the game crashed while showing the partner in
+  the Fierce Deity mask or set with a dyed tunic. Both reports were this bug.
+- **The partner's strong hits now knock enemies down on your screen too (#111)**: a spin or jump attack on an enemy
+  the other game runs only played a small flinch there. And on the hitter's own screen, a knock-down no longer stands
+  the enemy up for a moment before it falls.
+- **Enemies getting up after the partner knocked them down (#111)**: less shaking ("jiggle") on the other screen. It
+  looks right in our tests, but it is not 100% gone.
+- **The partner's hair when she is tired (#104, #111)**: with a long-hair look (Zelda), the hair stays on her head and
+  neck during the exhausted animation and hangs down when she bends over. It looks right in our tests, but may still
+  be slightly off in some poses.
+- **An enemy's dropped club or weapon lies in the same place for both players (#111)**: before, each game threw it
+  somewhere else, or the partner's copy of the enemy kept holding nothing.
+- **The partner's quiver sits right on their back (#111)**: it tilted and stuck out.
+- **The partner's no-weapon draw (#111)**: pressing the bow button with no bow now shows the reach for the bow on the
+  partner, not the sword-button motion, and quick repeated presses all show.
+- **The partner's water splash (#112)**: it now shows, and at the right size for the jump.
+- **The Plateau tutorial with Zelda's voice (#111)**: a player who was in the pause menu while the partner saw it now
+  still gets it.
+- **The partner's voice no longer plays while your pause menu, map or weapon wheel is open (#116).**
+
 ## 0.6.2 (2026-12-11)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol (125), so it can play with 0.6.0 and 0.6.1, but the fixes only work on

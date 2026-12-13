@@ -87,6 +87,17 @@ static void bones_log(Cpu *c, uint64_t actor, const char *who) {
     const float *m = (const float *)(uintptr_t)(actor + ACTOR_MTX);
     LOG("[coop] bones %s: actor %.3f %.3f %.3f%s look-at %s flags %x mode %x\n", who, m[3], m[7], m[11], line,
         o ? "yes" : "none", o ? LD32(o + 0xe4) : 0, o ? LD16(o + 0x9c) : 0);
+    // (2026-12-12, #111 bug 2: quiver / bow on the back) the back bones' whole matrices in the actor's frame
+    static const char *const back[] = {"Spine_2", "Pod_A", "Pod_B", "Pod_C", "Pod_D"};
+    float inv[12];
+    if (mtx_inv(m, inv))
+        for (size_t i = 0; i < sizeof back / sizeof back[0]; i++) {
+            float b[12], r[12];
+            if (!bone_matrix(c, actor, back[i], b)) continue;
+            mtx_mul(inv, b, r);
+            LOG("[coop] bones %s: %s in actor: %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f\n", who, back[i],
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11]);
+        }
 }
 
 // (sender, from avatar.inc local state) the player's aim, or aim_flags 0

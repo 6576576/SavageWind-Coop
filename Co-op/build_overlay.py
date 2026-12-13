@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-10-noshield'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-13-partnersnd3'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -494,12 +494,19 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         # model, no effects. runtime/coop/avatarsnd.inc puts it at the avatar's foot and fires "PlayerFootStep".
         setp(t, 'ElinkUser', 'Dummy')
         setp(t, 'SlinkUser', 'PlayerFootStep')
+    if name in SOUND_HELPERS:
+        # (2026-12-13, PARTNERSND3, GitHub #112) Model-less sound helpers: only another actor's sound set, fired by
+        # runtime/coop/avatarsnd.inc (eating: the pause-menu Link's set) and coop/pvp.inc + magbeam (the partner's remote
+        # bombs: the bomb's set, whose always-on triggers play its appear sound and hum while the helper exists;
+        # Magnesis: the Slate's Magnesis glove set).
+        setp(t, 'ElinkUser', 'Dummy')
+        setp(t, 'SlinkUser', SOUND_HELPERS[name])
     if name == BOLTFX_ACTOR:
         # (2026-12-08, #31-a) The lightning's warning sparks (key Chemical_LightningSign_OT, effect LightningSign_OT)
         # are played by the game's element objects through the effect set "Chemical"; the partner's gear puppets have
         # no element object, so this model-less actor carries that set to the avatar's back while the other game warns.
         setp(t, 'ElinkUser', 'Chemical')
-    if name in (GLIDEFX_ACTOR, STEP_ACTOR, BOLTFX_ACTOR):
+    if name in (GLIDEFX_ACTOR, STEP_ACTOR, BOLTFX_ACTOR) or name in SOUND_HELPERS:
         # (2026-11-11: the little wind effect was missing while the other player glides) Only the paraglider's
         # effect set (ElinkUser / ActorInfo elink PlayerStole2, kept from Dm_PlayerStole2), no model: the game has
         # model-less effect actors too (EfLocater_*). runtime/coop/avatar.inc glidefx_frame creates it only while the
@@ -530,7 +537,7 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         cloth_dir = (('CoopM_Default' if look <= 1 else f'Coop{look}_Default')
                      if is_mod_look else 'CoopV_Default')
         cloth_physics(w, t, rp, aamp(rp, f'Actor/ActorLink/{real}.bxml').objects['LinkTarget'], real,
-                      own=own_phys, cloth_dir=cloth_dir)
+                      own=own_phys, cloth_dir=cloth_dir, keep_support=HAIR_SUPPORT_BONE)
     elif (ARMOR_CLOTH and look_base(name).startswith('Dm_CoopA_Armor_') and
           look_base(name) not in (HAIR_ACTOR, LOWER_DEFAULT_ACTOR)):
         # (2026-12-02 figures2, user report: Link's cap never moved on partner screens; a Discord player: the Cap of the
@@ -622,6 +629,12 @@ HAIR_CLOTH = '--no-hair-cloth' not in sys.argv  # (off switch: hair puppet witho
 # (2026-12-04, issue #30) Mod-look hair puppets use the look's own Armor_Default_Head cloth (e.g. Zelda's Ballad:
 # Npc_Zelda_Miko.bphysics/.hkcl for Hair_1_C..Hair_5_C). Off: SAVAGEWIND_COOP_LOOKHAIRCLOTH=0 (use game's cloth).
 LOOK_HAIR_CLOTH = os.environ.get('SAVAGEWIND_COOP_LOOKHAIRCLOTH') != '0'
+# (2026-12-12, the user's recording 12:56: the partner's exhausted Zelda bent over, a hair chunk stayed up behind her
+# shoulders; her own hair fine.) Zelda's hair physics (Npc_Zelda_Miko) has support bones (bphyssb: Hair_1_C,
+# Hair_Help_1, Hair_1_L/R... follow Head/Neck); the cloth-only copy dropped them, so the copy's hair root stayed in its
+# rest pose (measured: its Hair_5_C in the Head frame took only 2 fixed values, her own hundreds). Hair puppets now keep
+# the support bones. SAVAGEWIND_COOP_HAIRSSB=0 (at overlay build): off.
+HAIR_SUPPORT_BONE = os.environ.get('SAVAGEWIND_COOP_HAIRSSB') != '0'
 # (2026-12-02 figures2) armor puppets with their armor's cloth (caps, hoods, capes): see make_pack
 ARMOR_CLOTH = '--no-armor-cloth' not in sys.argv and os.environ.get('SAVAGEWIND_COOP_ARMORCLOTH') != '0'
 ARM_WAIT = '--no-arm-wait' not in sys.argv  # (the armor puppets' "Wait" without the bone-tested transition)
@@ -862,7 +875,7 @@ def look_hair_pack(real):
     return rp, custom
 
 
-def cloth_physics(w, t, rp, rl, real, own=None, cloth_dir=None):
+def cloth_physics(w, t, rp, rl, real, own=None, cloth_dir=None, keep_support=False):
     """(2026-11-14) The mane (mane, forelock and tail: Horse_Link_Mane*), reins and some saddles sway with Havok cloth
     (Actor/Physics/<x>.bphysics 'Cloth' list + Physics/Cloth/<x>/<x>.hkcl). A puppet with PhysicsUser Dummy hangs
     stiff. Give it a cloth-only copy (no rigid bodies, ragdoll, character controller or contact) under its own name;
@@ -875,12 +888,24 @@ def cloth_physics(w, t, rp, rl, real, own=None, cloth_dir=None):
     flags = next(iter(ps.objects.values()))
     if not flags.params['use_cloth'].v or 'Cloth' not in ps.lists:
         return
-    for k, v in (('use_rigid_body_set_num', 0), ('use_ragdoll', False), ('use_support_bone', False),
+    ssb_src = None  # (keep_support) the support-bone file to copy, its new path
+    if keep_support and flags.params['use_support_bone'].v and 'SupportBone' in ps.objects:
+        sb = ps.objects['SupportBone']
+        if 'support_bone_setup_file_path' in sb.params:
+            p0 = str(sb.params['support_bone_setup_file_path'].v)
+            if rp.get_file(f'Physics/SupportBone/{p0}') is not None:
+                p1 = f'{cloth_dir}/{p0.rsplit("/", 1)[-1]}' if cloth_dir else p0
+                setp(sb, 'support_bone_setup_file_path', p1)
+                ssb_src = (p0, p1)
+    for k, v in (('use_rigid_body_set_num', 0), ('use_ragdoll', False), ('use_support_bone', ssb_src is not None),
                  ('use_character_controller', False), ('use_contact_info', False), ('use_edge_rigid_body_num', 0)):
         if k in flags.params:
             setp(flags, k, v)
+    if ssb_src:
+        w.files[f'Physics/SupportBone/{ssb_src[1]}'] = bytes(rp.get_file(f'Physics/SupportBone/{ssb_src[0]}').data)
+        print(f'hair support bones kept: {ssb_src[1]}')
     for k in list(ps.objects.keys()):
-        if k == oead.aamp.Name('SupportBone'):
+        if k == oead.aamp.Name('SupportBone') and not ssb_src:
             del ps.objects[k]
     for k in list(ps.lists.keys()):
         if k != oead.aamp.Name('Cloth'):
@@ -1013,6 +1038,8 @@ HORSE_BODY_ACTOR = 'Dm_CoopHorseBody'  # (2026-11-14: the partner's horse's coll
 HORSE_BODY_PHYSICS = None  # (main: horse_body_physics())
 BODY_ACTOR = 'Dm_CoopBody'  # (the avatar's collision body: physics only, no model; runtime/coop/objects.inc)
 BOLTFX_ACTOR = 'Dm_CoopBoltFx'  # (#31-a: a storm's warning sparks on the partner's gear: effects only, ElinkUser Chemical; runtime/coop/avatarbolt.inc)
+# (2026-12-13, PARTNERSND3) model-less sound helpers: actor name -> the sound set (SLink user) it carries
+SOUND_HELPERS = {'Dm_CoopEatSnd': 'PauseMenuPlayer', 'Dm_CoopBombSnd': 'RemoteBomb', 'Dm_CoopMagneSnd': 'Item_Magnetglove'}
 GLIDEFX_ACTOR = 'Dm_CoopGlideFx'  # (the paraglider's wind while the avatar glides: effects only; runtime/coop/avatar.inc)
 AVATAR_FX_ACTOR = 'Dm_CoopLinkF'  # (2026-11-14: Dm_CoopLinkE with the player's effect set Player_GameRom; runtime/coop/avatarfx.inc)
 AVATAR_SND_ACTOR = 'Dm_CoopLinkS'  # (2026-11-14: Dm_CoopLinkF + the player's sound set GameROMPlayer; runtime/coop/avatarsnd.inc)
@@ -3679,6 +3706,8 @@ def main():
     variants.append((GLIDEFX_ACTOR, False, False, 'stole', 'NPC'))
     variants.append((BOLTFX_ACTOR, False, False, 'stole', 'NPC'))
     variants.append((STEP_ACTOR, False, False, 'stole', 'NPC'))
+    for helper in SOUND_HELPERS:  # (2026-12-13, PARTNERSND3)
+        variants.append((helper, False, False, 'stole', 'NPC'))
     powers = []
     bow_animations = {}
     chem_puppets = []  # (2026-12-08) elemental weapon puppets (coop_chem_anim)
@@ -3902,7 +3931,7 @@ def main():
     if args.play:
         variants = [v for v in variants if v[0] in ('Dm_CoopLinkE', AVATAR_FX_ACTOR, AVATAR_SND_ACTOR, STEP_ACTOR, 'Dm_CoopSword',
                                                     'Dm_CoopGlider', BODY_ACTOR, HORSE_BODY_ACTOR, GLIDEFX_ACTOR, BOLTFX_ACTOR) or
-                    v[0].startswith(('Dm_CoopW_', 'Dm_CoopA_'))]
+                    v[0] in SOUND_HELPERS or v[0].startswith(('Dm_CoopW_', 'Dm_CoopA_'))]
     profiles = LOOK_PROFILES or ([{'k': 1, 'name': 'Mod look', 'dirs': [d for d, _, _ in MOD_LAYERS],
                                     'look': set(LOOK), 'packs': PACK_LOOKS,
                                     'models': PACK_MODELS, 'anim': MOD_PLAYER_ANIM, 'bank': MOD_BANK}] if LOOK else [])
@@ -4017,6 +4046,10 @@ def main():
             if 'elink' in e:
                 del e['elink']
             e['slink'] = 'PlayerFootStep'
+        if name in SOUND_HELPERS:  # (2026-12-13, PARTNERSND3) one sound set, no effects
+            if 'elink' in e:
+                del e['elink']
+            e['slink'] = SOUND_HELPERS[name]
         if name == BOLTFX_ACTOR:  # (2026-12-08, #31-a) the element objects' effect set (the lightning warning sparks)
             e['elink'] = 'Chemical'
         if name in PUPPET_SLINK:  # (2026-11-14) the real weapon's sound set (ActorInfo slink, e.g. Weapon_Sword_Metal)

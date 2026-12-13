@@ -7,6 +7,40 @@
 // (0x70014a1fb0 setFloat, 0x70014a1d04 setString...), so raw reads / writes are what the game does.
 // Speed / YSpeed come from actor+0x400..0x408 (velocity), not from the table.
 #define ASIN_KINDS 67
+// (dev, EQUIPTRACE) the actor's right hand (Weapon_R) in the actor's own frame, and the ms clock, for " hand x y z t"
+static int eq_hand_str(Cpu *c, uint64_t actor, char *s, size_t cap) {
+    float b[12], inv[12];
+    if (!actor || !bone_matrix(c, actor, "Weapon_R", b) || !mtx_inv((const float *)(uintptr_t)(actor + ACTOR_MTX), inv))
+        return snprintf(s, cap, " hand - t %llu", (unsigned long long)(plat_now_ns() / 1000000ull));
+    float p[3];
+    for (int r = 0; r < 3; r++) p[r] = inv[r * 4] * b[3] + inv[r * 4 + 1] * b[7] + inv[r * 4 + 2] * b[11] + inv[r * 4 + 3];
+    return snprintf(s, cap, " hand %.3f %.3f %.3f t %llu", p[0], p[1], p[2], (unsigned long long)(plat_now_ns() / 1000000ull));
+}
+
+// (dev, SAVAGEWIND_COOP_POSETRACE=<AS prefix>, #111 bug 1) while the actor's layer 0.0 plays that AS: its head and
+// hands in its own frame, every 6th call, to compare the real player's pose with the figure's
+static void pose_trace(Cpu *c, uint64_t actor, const char *who) {
+    static const char *pre = (const char *)1;
+    if (pre == (const char *)1) pre = getenv("SAVAGEWIND_COOP_POSETRACE");
+    if (!pre || !*pre || !actor) return;
+    const char *n0 = as_layer_name(as_layer_rec(actor, 0, 0)), *n1 = as_layer_name(as_layer_rec(actor, 1, 0));
+    if (strcmp(pre, "*") && !starts(n0, pre)) return;
+    static unsigned k[2];
+    if (k[who[0] == 'f']++ % 6) return;
+    float inv[12];
+    if (!mtx_inv((const float *)(uintptr_t)(actor + ACTOR_MTX), inv)) return;
+    static const char *const bones[] = {"Head", "Weapon_R", "Weapon_L", "Spine_2"};
+    char line[300];
+    int n = snprintf(line, sizeof line, "[coop] posetrace %s %s/%s", who, n0, n1);
+    for (int i = 0; i < 4; i++) {
+        float b[12], q[3];
+        if (!bone_matrix(c, actor, bones[i], b)) { n += snprintf(line + n, sizeof line - n, " %s -", bones[i]); continue; }
+        for (int r = 0; r < 3; r++) q[r] = inv[r * 4] * b[3] + inv[r * 4 + 1] * b[7] + inv[r * 4 + 2] * b[11] + inv[r * 4 + 3];
+        n += snprintf(line + n, sizeof line - n, " %s %.2f %.2f %.2f", bones[i], q[0], q[1], q[2]);
+    }
+    LOG("%s t %llu\n", line, (unsigned long long)(plat_now_ns() / 1000000ull));
+}
+
 static void charge_fx(Cpu *c, unsigned lv, const char *as);  // (coop/avatarfx.inc) charge sparks and sword swirl
 
 static bool charge_hold_as(const char *as) {
@@ -287,6 +321,7 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
     }
     memset(t, 0, sizeof *t);
     t->normal[1] = 1;
+    pose_trace(c, pa, "me");
     uint64_t h = asin_holder(pa);
     if (!h) return;
     for (int i = 0; i < COOP_ASIN_FLOATS; i++) {
@@ -333,6 +368,12 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
         if (strncmp(n, as_last[i], sizeof as_last[i])) {
             snprintf(as_last[i], sizeof as_last[i], "%s", n);
             as_idx[i] = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, as_last[i]);
+            // (NGSEQ, GitHub #111 bug 6) Mashing the draw button with no weapon: the Wait / empty gap between two
+            // WeaponEquip* presses lasts a frame or two and the 20 Hz packet missed it, so the next press arrived with
+            // the same name and restart counter as the last one and the figure played nothing. Each new start of a
+            // WeaponEquip* AS now gets its own counter. SAVAGEWIND_COOP_NGSEQ=0: off.
+            static int ngseq_c = -1;
+            if (as_idx[i] && starts(n, "WeaponEquip") && env_on("SAVAGEWIND_COOP_NGSEQ", &ngseq_c)) seq[i]++;
             // (sitcook, 2026-11-19) event / scene ASes the name table does not know (resting at a fire, the cooking
             // demo): their name was never seen; log it once per change so a play log shows what the real Link plays.
             static unsigned unk_said;
@@ -350,6 +391,47 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
         inst_last[i] = inst, time_last[i] = tm, frame_last[i] = fr;
         t->as[i] = as_idx[i];
         t->seq[i] = seq[i];
+    }
+    // (NGBOW, GitHub #111 bug 7, FairoxSama's video 5:26) WeaponEquipNG picks Equip_EmptyBow_On_* (kind 44 "WeaponBow",
+    // the bow button with no bow, FUN_7100cecac8 also writes player+0x1ce0 = 3) or Equip_Empty_On_* once, when it
+    // starts. The game holds "WeaponBow" for 1-3 frames only, so the 20 Hz packet often carried "" and the figure played
+    // the sword-button clip (arm up by the head instead of reaching for the bow). Hold "WeaponBow" while NG plays.
+    // SAVAGEWIND_COOP_NGBOW=0: off.
+    {
+        static int on = -1;
+        static uint16_t ng;
+        static uint8_t bow, held;
+        if (on < 0) on = look_on("SAVAGEWIND_COOP_NGBOW"), ng = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, "WeaponEquipNG"),
+                    bow = (uint8_t)table_index(coop_as_strings, COOP_AS_STRING_COUNT, "WeaponBow");
+        bool playing = on && ng && bow && (t->as[0] == ng || t->as[2 * COOP_AS_LAYERS] == ng);
+        if (!playing) held = 0;
+        else {
+            if (t->str[0] == bow || LD32(pa + 0x1ce0) == 3) held = bow;
+            if (held) t->str[0] = held;  // (kind 44 is astree_str_kinds[0])
+        }
+    }
+    // (dev, GitHub #111 video 4:00) SAVAGEWIND_COOP_EQUIPTRACE=1, sender side: while our Link plays a WeaponEquip* AS,
+    // each frame our 0.0 / 1.0 / 1.1 / 2.0 with their clip frames (does a cancelled draw / sheathe start mid-clip?)
+    {
+        static int et = -1;
+        if (et < 0) et = getenv("SAVAGEWIND_COOP_EQUIPTRACE") && atoi(getenv("SAVAGEWIND_COOP_EQUIPTRACE")) > 0;
+        static unsigned ssaid;
+        const int li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
+        bool any = false;
+        for (int j = 0; j < 4 && et; j++)
+            if (starts(as_layer_name(as_layer_rec(pa, li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS)), "WeaponEquip")) any = true;
+        if (et && any && ssaid++ < 3000) {
+            char s[400];
+            int k = snprintf(s, sizeof s, "[coop] equipsend:");
+            for (int j = 0; j < 4 && k < (int)sizeof s - 70; j++) {
+                uint64_t rec = as_layer_rec(pa, li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS);
+                uint64_t tm = rec ? as_layer_time(c, rec) : 0;
+                k += snprintf(s + k, sizeof s - k, " %d.%d=%s.%u f %.1f", li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS,
+                              as_layer_name(rec), seq[li[j]], tm ? LDF32(tm + 4) : -1.0f);
+            }
+            if (k < (int)sizeof s - 60) eq_hand_str(c, pa, s + k, sizeof s - k);
+            LOG("%s\n", s);
+        }
     }
     climbtop_send(t);
     // (protocol 46) Horseback bow: the body twist toward the aim is the frame of AimHorseLowerF/B (layer 0.1, a Rate 0
@@ -1154,6 +1236,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     // Then use the classified state instead (CoopWait / CoopTalk / CoopDemoTurn...).
     if (use && !t.as[0]) use = false;
     astree.targets[0] = avatar.actor;
+    if (avatar_alive()) pose_trace(c, avatar.actor, "fig");
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++)
         astree.targets[1 + i] = armor_pup[i].actor && armor_pup[i].frames >= 6 && pup_alive(&armor_pup[i]) ? armor_pup[i].actor : 0;
     if (!use) {
@@ -1217,6 +1300,7 @@ static bool astree_frame(Cpu *c, bool resync) {
                 k += snprintf(s + k, sizeof s - k, " %d.%d=%s f %.1f w %.2f", li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS,
                               as_layer_name(rec), tm ? LDF32(tm + 4) : -1.0f, rec ? LDF32(rec + 0x10) : -1.0f);
             }
+            if (k < (int)sizeof s - 60) eq_hand_str(c, av, s + k, sizeof s - k);
             LOG("%s\n", s);
         }
     }

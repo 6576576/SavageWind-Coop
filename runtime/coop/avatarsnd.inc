@@ -51,7 +51,7 @@ static bool avsteps_on(void) {
 }
 static struct FxMap snd_avatar_map;
 static struct { volatile int pending; int what; char key[64]; } snd_dev;  // `coop snd ...` (dev)
-enum { SND_DEV_KEY, SND_DEV_BOTH, SND_DEV_PROPS, SND_DEV_STEP, SND_DEV_SWING };
+enum { SND_DEV_KEY, SND_DEV_BOTH, SND_DEV_PROPS, SND_DEV_STEP, SND_DEV_SWING, SND_DEV_GEAR, SND_DEV_REACT };
 // (dev, 2026-11-18 sounds worker: which of the partner's actors makes the scraping sound) `coop snd mute <mask>`:
 // 1 = the collision body parked, 2 = no footsteps, 4 = no swing sounds. Logged with the time (plat_now_ns) so a
 // SAVAGEWIND_AUDIO_WAV recording can be cut into the phases.
@@ -467,6 +467,343 @@ static void swings_frame(Cpu *c, const CoopState *rs, bool have) {
     if (said++ < 40 || coop_look_log()) LOG("[coop] snd: swing %s (%s) -> %s\n", key, why, ok ? "fired" : "no weapon puppet with sounds");
 }
 
+// (PARTNERSND, 2026-12-12, GitHub #112: "the partner's action sounds, not only voices") Bow and shield sounds are fired
+// by the player's CODE on the gear's own sound set, not by AS events (the bow's .bas files and Player_Bow*.bas have
+// none), so the avatar's AS never plays them:
+// - bow draw: "Charge" (bow sets Weapon_Bow_Wood / _Metal / ..., container of Bow_Draw0..5), fired when the bow starts
+//   its Charge AS (FUN_7100765f24); here when the partner's upper body starts BowCharge.
+// - bow shot: "Release1" (Bow_Release1; Release2/3/5 for the multi-shot bows, ReleaseEmpty with no arrow), fired by
+//   FUN_71007fe784 on the bow; here when the partner starts BowShoot.
+// - shield block: the reaction code (FUN_71011f6eb4) fires "Guard_<attacker material>" (Metal / Wood / Bone) or
+//   "Guard" on the guarding actor's set (Weapon_Shield_Wood: Guard_Metal_Wood_0..3 ...). Nothing sent says that the
+//   partner blocked; their face AS FaceShieldGuard (the block grunt PV200) starts on a block, so "Guard" is fired on
+//   the shield puppet then (the attacker's material is not known: the plain Guard_0..3).
+// - parry (GuardJust): the reaction sound emitter's "GuardJust" (ReactionHit: Shield_JustGird), at the avatar.
+// The gear puppets (Dm_CoopW_Bow_* / _Shield_*) already carry their weapon's sound set (build_overlay.py PUPPET_SLINK).
+// Each fire takes a handle: "live" in the log = the game made a sound event for the key. SAVAGEWIND_COOP_GEARSND=0: off.
+static bool reaction_sound(Cpu *c, const char *key, const float at[3]);  // (coop/pvp.inc)
+static bool slink_live_sound(uint64_t h);                                 // (below)
+// (dev check, SAVAGEWIND_COOP_SNDWATCH=1) How long each sound event we fire stays alive: a sound the mixer really
+// plays lives about as long as its sample; one that is dropped dies at once. Logged when it ends.
+#define SNDW_N 8
+static struct { uint64_t ev, t0; uint32_t id; char key[24]; } sndw[SNDW_N];
+static bool sndw_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_COOP_SNDWATCH") && !strcmp(getenv("SAVAGEWIND_COOP_SNDWATCH"), "1");
+    return on;
+}
+static void snd_watch_add(const char *key, uint64_t h) {
+    if (!sndw_on() || !slink_live_sound(h)) return;
+    for (int i = 0; i < SNDW_N; i++)
+        if (!sndw[i].ev) {
+            sndw[i].ev = LD64(h + 0x10), sndw[i].id = LD32(h + 0x18), sndw[i].t0 = plat_now_ns();
+            snprintf(sndw[i].key, sizeof sndw[i].key, "%s", key);
+            return;
+        }
+}
+static void snd_watch_tick(void) {
+    if (!sndw_on()) return;
+    uint64_t now = plat_now_ns();
+    for (int i = 0; i < SNDW_N; i++) {
+        if (!sndw[i].ev) continue;
+        bool alive = in_guest(sndw[i].ev + 0x24) && LD32(sndw[i].ev + 0x20) == sndw[i].id;
+        if (alive && now - sndw[i].t0 < 10000000000ull) continue;
+        LOG("[coop] snd: watch %s lived %.0f ms%s\n", sndw[i].key, (now - sndw[i].t0) / 1e6, alive ? " (still alive, dropped)" : "");
+        sndw[i].ev = 0;
+    }
+}
+static uint64_t gearsnd_h;
+static bool gearsnd_on(void) {
+    static int on = -1;
+    if (on < 0) on = snd_on() && look_on("SAVAGEWIND_COOP_GEARSND"),
+                LOG("[coop] snd: the partner's bow and shield sounds: %s\n", on ? "on" : "off");
+    return on;
+}
+// `key` on the gear puppet `g` (its name must start with `prefix`); true = a live sound event.
+static bool gear_snd_fire(Cpu *c, int g, const char *prefix, const char *key) {
+    struct Pup *p = &gear_pup[g];
+    if (!p->actor || !pup_alive(p) || strncmp(p->name, prefix, strlen(prefix))) return false;
+    if (!gearsnd_h) gearsnd_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!gearsnd_h) return false;
+    memset((void *)(uintptr_t)gearsnd_h, 0, 0x20);
+    if (!xl_event_h(c, p->actor, key, XL_EV_SLINK, gearsnd_h) || !slink_live_sound(gearsnd_h)) return false;
+    snd_watch_add(key, gearsnd_h);
+    return true;
+}
+enum { GS_DRAW, GS_SHOOT, GS_GUARD, GS_PARRY };
+static void gearsnd_frame(Cpu *c, const CoopState *rs, bool have) {
+    if (!gearsnd_on() || !avatar.actor || !avatar_alive() || avatar.frames < 30 || !local_in_world() || !have) return;
+    bool want[4] = {false, false, false, false};
+    if (astree.active) {
+        for (int i = 0; i < COOP_AS_SLOTS * COOP_AS_LAYERS; i++) {
+            uint16_t a = astree.as[i];
+            uint8_t s = astree.seq[i];
+            if (a && a < COOP_AS_NAME_COUNT && (a != avl.gs_was[i] || s != avl.gs_was_seq[i])) {
+                const char *n = coop_as_names[a];
+                if (starts(n, "BowCharge")) want[GS_DRAW] = true;
+                else if (starts(n, "BowShoot")) want[GS_SHOOT] = true;
+                else if (!strcmp(n, "FaceShieldGuard") || !strcmp(n, "GuardBreak")) want[GS_GUARD] = true;
+                else if (!strcmp(n, "GuardJust")) want[GS_PARRY] = true;
+            }
+            avl.gs_was[i] = a, avl.gs_was_seq[i] = s;
+        }
+        avl.gs_was_up = -1;
+    } else {
+        int u = rs->anim_upper;
+        if (u != avl.gs_was_up || rs->anim_upper_seq != avl.gs_was_up_seq) {
+            if (u == COOP_ANIM_UPPER_BOW && avl.gs_was_up != COOP_ANIM_UPPER_BOW) want[GS_DRAW] = true;
+            if (u == COOP_ANIM_UPPER_BOW_SHOOT) want[GS_SHOOT] = true;
+            if (u == COOP_ANIM_UPPER_GUARD_JUST) want[GS_PARRY] = true;
+        }
+        avl.gs_was_up = u, avl.gs_was_up_seq = rs->anim_upper_seq;
+    }
+    static unsigned said;
+    uint64_t now = plat_now_ns();
+    for (int k = 0; k < 4; k++) {
+        if (!want[k] || now - avl.gs_ns[k] < 150000000ull) continue;  // (the same AS starting in two slots: one sound)
+        avl.gs_ns[k] = now;
+        const char *key = k == GS_DRAW ? "Charge" : k == GS_SHOOT ? "Release1" : k == GS_GUARD ? "Guard" : "GuardJust";
+        bool ok;
+        if (k == GS_PARRY) {
+            float at[3] = {avatar.pos[0], avatar.pos[1] + 1.0f, avatar.pos[2]};
+            ok = reaction_sound(c, key, at);
+        } else ok = gear_snd_fire(c, k == GS_GUARD ? COOP_GEAR_SHIELD : COOP_GEAR_BOW, k == GS_GUARD ? "Dm_CoopW_Shield_" : "Dm_CoopW_Bow_", key);
+        if (said++ < 60 || coop_look_log())
+            LOG("[coop] snd: partner %s: %s -> %s at %.3f s\n", k == GS_DRAW ? "draws the bow" : k == GS_SHOOT ? "shoots" : k == GS_GUARD ? "blocks" : "parries",
+                key, ok ? "live sound" : "no sound (no puppet / key)", now / 1e9);
+    }
+}
+
+// (PARTNERSND2, 2026-12-13, GitHub #112 round 2: "the rest of the partner's sounds") Player sounds that the player's
+// CODE fires by key on its own sound set (GameROMPlayer, which the avatar Dm_CoopLinkS has too), so the avatar playing
+// the same AS stays silent. Found with local/xlink_dump.py (the set's AS triggers) and Ghidra:
+// - climbing: each hand / foot that grips the wall is a reaction of kind 0x18 (FUN_71011f5fd8 case 0x18): the key is
+//   "PlayerClimb" + Hard / Strong / Weak + FootL / FootR / HandL / HandR (FUN_71011f6abc on the player). The sets'
+//   ClimbMove / ClimbWait have no AS trigger and the AS events are only voices. Here: while the avatar's body plays
+//   ClimbMove, a wrist / ankle bone that moved and comes to rest (it grips) fires PlayerClimbStrong<limb>_, the
+//   "moving forward" child of PlayerClimbStrong<limb> (that key switches on 壁登り方向, which the avatar's set never
+//   gets: fired on the avatar it made no sound, probe 2026-12-13; the child did). The material arranges the sample.
+// - paraglider: ParaEquipOn / ParaEquipOff have no trigger: "ParashawlEquip" / "ParashawlUnEquip" are code. The glide
+//   loop "ParashawlGlideMove" belongs to the player's Act-slot action パラショール滑空 (an action state, never an AS of
+//   the avatar): fired with a handle while the avatar plays ParashawlGlide and stopped when it ends.
+// - item pickup: the AS Get has an empty trigger: "Get" (Pl_Get00..02) is code; fired when the avatar starts Get.
+// Not here (round 2 report): swimming (AS triggers SwimMove / SwimWait / SwimDash ... already on the avatar),
+// eating (the PauseMenuPlayer set's Eat_* triggers: no such set on the avatar), runes (their own actors' sets).
+// SAVAGEWIND_COOP_ACTSND=0: off.
+static uint64_t actsnd_h;
+static void status_effect_stop(Cpu *c, uint64_t h);  // (below)
+static bool actsnd_on(void) {
+    static int on = -1;
+    if (on < 0) on = snd_on() && look_on("SAVAGEWIND_COOP_ACTSND"),
+                LOG("[coop] snd: the partner's climbing, paraglider and pickup sounds: %s\n", on ? "on" : "off");
+    return on;
+}
+// `key` on the avatar's own sound set (the player's), with handle `h` (0x20 bytes); true = a live sound event.
+static bool avatar_snd_live(Cpu *c, const char *key, uint64_t h) {
+    if (!h || !avatar.actor || !avatar_alive()) return false;
+    memset((void *)(uintptr_t)h, 0, 0x20);
+    if (!xl_event_h(c, avatar.actor, key, XL_EV_SLINK, h) || !slink_live_sound(h)) return false;
+    snd_watch_add(key, h);
+    return true;
+}
+enum { AC_GET, AC_PARA_ON, AC_PARA_OFF, AC_N };
+static void actsnd_frame(Cpu *c, const CoopState *rs, bool have) {
+    bool on = actsnd_on() && avatar.actor && avatar_alive() && avatar.frames >= 30 && local_in_world() && have && astree.active;
+    if (!actsnd_h) actsnd_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!avl.glide_h) avl.glide_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    static unsigned said;
+    uint64_t now = plat_now_ns();
+    bool glide = false, want[AC_N] = {false, false, false};
+    if (on) {
+        for (int i = 0; i < COOP_AS_SLOTS * COOP_AS_LAYERS; i++) {
+            uint16_t a = astree.as[i];
+            uint8_t s = astree.seq[i];
+            const char *n = a && a < COOP_AS_NAME_COUNT ? coop_as_names[a] : "";
+            if (!strcmp(n, "ParashawlGlide")) glide = true;
+            if (n[0] && (a != avl.ac_was[i] || s != avl.ac_was_seq[i])) {
+                if (!strcmp(n, "Get")) want[AC_GET] = true;
+                else if (!strcmp(n, "ParaEquipOn")) want[AC_PARA_ON] = true;
+                else if (!strcmp(n, "ParaEquipOff")) want[AC_PARA_OFF] = true;
+            }
+            avl.ac_was[i] = a, avl.ac_was_seq[i] = s;
+        }
+        for (int k = 0; k < AC_N; k++) {
+            if (!want[k] || now - avl.as_ns[k] < 300000000ull) continue;
+            avl.as_ns[k] = now;
+            const char *key = k == AC_GET ? "Get" : k == AC_PARA_ON ? "ParashawlEquip" : "ParashawlUnEquip";
+            bool ok = avatar_snd_live(c, key, actsnd_h);
+            if (said++ < 60 || coop_look_log())
+                LOG("[coop] snd: partner %s: %s -> %s at %.3f s\n", k == AC_GET ? "picks up" : k == AC_PARA_ON ? "opens the paraglider" : "closes the paraglider",
+                    key, ok ? "live sound" : "no sound", now / 1e9);
+        }
+    }
+    // The glide loop.
+    if (glide && !avl.gliding) {
+        uint64_t ui = xl_user(avatar.actor, XL_SLINK);
+        if (ui) xl_set_float(ui, "水平前進度合", 1.0f);  // (not sent; the forward-flying variant)
+        bool ok = avatar_snd_live(c, "ParashawlGlideMove", avl.glide_h);
+        if (said++ < 60 || coop_look_log()) LOG("[coop] snd: partner glides: ParashawlGlideMove -> %s at %.3f s\n", ok ? "live sound" : "no sound", now / 1e9);
+    } else if (!glide && avl.gliding) {
+        bool was = slink_live_sound(avl.glide_h);
+        status_effect_stop(c, avl.glide_h);
+        if (said++ < 60 || coop_look_log()) LOG("[coop] snd: partner stops gliding: loop %s at %.3f s\n", was ? "stopped" : "was not live", now / 1e9);
+    }
+    avl.gliding = glide;
+    // Climbing: a limb that moved and now rests on the wall grips.
+    bool climb = on && !strcmp(snd_body_as(), "ClimbMove") && snd_dist_local() < STEP_NEAR_M;
+    if (!climb) {
+        avl.cl_have = false;
+        memset(avl.cl_peak, 0, sizeof avl.cl_peak);
+        return;
+    }
+    static const char *const bone[4] = {"Wrist_L", "Wrist_R", "Ankle_L", "Ankle_R"};
+    static const char *const key[4] = {"PlayerClimbStrongHandL_", "PlayerClimbStrongHandR_", "PlayerClimbStrongFootL_", "PlayerClimbStrongFootR_"};
+    float dt = avl.cl_have && now > avl.cl_prev_ns ? (float)((now - avl.cl_prev_ns) / 1e9) : 0.0f;
+    for (int l = 0; l < 4; l++) {
+        float b[12];
+        if (!bone_matrix(c, avatar.actor, bone[l], b)) continue;
+        float p[3] = {b[3], b[7], b[11]};
+        if (dt > 0.004f && dt < 0.25f) {
+            float d2 = 0;
+            for (int i = 0; i < 3; i++) d2 += (p[i] - avl.cl_prev[l][i]) * (p[i] - avl.cl_prev[l][i]);
+            float v = sqrtf(d2) / dt;
+            if (isfinite(v) && v < 20.0f) {
+                if (v > avl.cl_peak[l]) avl.cl_peak[l] = v;
+                if (avl.cl_peak[l] > 0.6f && v < 0.15f && now - avl.cl_ns[l] > 200000000ull) {
+                    avl.cl_peak[l] = 0;
+                    avl.cl_ns[l] = now;
+                    bool ok = avatar_snd_live(c, key[l], actsnd_h);
+                    if (said++ < 60 || coop_look_log())
+                        LOG("[coop] snd: partner climbs: %s -> %s at %.3f s\n", key[l], ok ? "live sound" : "no sound", now / 1e9);
+                }
+            }
+        }
+        memcpy(avl.cl_prev[l], p, sizeof p);
+    }
+    avl.cl_prev_ns = now;
+    avl.cl_have = true;
+}
+
+// (PARTNERSND3, 2026-12-13, GitHub #112 round 3) Rune and eating sounds of the partner.
+// - Magnesis: the grab / moving / release sounds are the reaction sound set's (ReactionHit: MagneCatchCatch =
+//   SE_MagneCatch_Catch, MagneCatchMoving = SE_MagneCatch_Moving, MagneCatchRelease = SE_MagneCatch_Disappear), placed
+//   at the held object like the game's; the Slate's hold hum is the Magnesis glove's set (Item_Magnetglove: "Launch" =
+//   SE_MagneCatch_Hold), carried here by the model-less helper Dm_CoopMagneSnd at the avatar's left hand (overlay).
+//   Driven by the sent COOP_FLAG_MAGBEAM / magbeam_tip (the partner holds something). SAVAGEWIND_COOP_MAGNESND=0: off.
+// - Eating / drinking from the menu: the pause-menu Link's set (PauseMenuPlayer) fires them from its clips' triggers
+//   (Eat_Normal: Eating_L at frame 12, EatDrinkL at 64; ...: local/xlink_dump.py). The avatar has no such set: the
+//   helper Dm_CoopEatSnd (overlay, that set only) at the avatar's head plays the same keys at the same frames when the
+//   avatar starts eating (coop/eat.inc). SAVAGEWIND_COOP_EATSND=0: off.
+// - Remote bombs: coop/pvp.inc bombsnd_frame (the helper Dm_CoopBombSnd with the bomb's set).
+static bool reaction_sound_h(Cpu *c, const char *key, const float at[3], uint64_t h);  // (coop/pvp.inc)
+static void reaction_sound_move(uint64_t h, const float at[3]);                          // (coop/pvp.inc)
+static struct Pup magne_snd_pup, eat_snd_pup;
+// A model-less sound helper at `at` (no rotation).
+static void snd_helper_place(struct Pup *p, const float at[3]) {
+    if (!p->actor || !pup_alive(p)) return;
+    float m[12] = {1, 0, 0, at[0], 0, 1, 0, at[1], 0, 0, 1, at[2]};
+    memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);
+    memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), m, sizeof m);
+    p->frames++;
+}
+// `key` on the helper's own sound set with handle h (0: none); true = a live sound event (h given) / fired.
+static bool snd_helper_fire(Cpu *c, struct Pup *p, const char *key, uint64_t h) {
+    if (!p->actor || !pup_alive(p) || p->frames < 2) return false;
+    if (!h) return xl_event(c, p->actor, key, XL_EV_SLINK);
+    memset((void *)(uintptr_t)h, 0, 0x20);
+    if (!xl_event_h(c, p->actor, key, XL_EV_SLINK, h) || !slink_live_sound(h)) return false;
+    snd_watch_add(key, h);
+    return true;
+}
+static void magne_snd_frame(Cpu *c, const CoopState *rs, bool have) {
+    static int on = -1, helper = -1;
+    if (on < 0) {
+        on = snd_on() && look_on("SAVAGEWIND_COOP_MAGNESND");
+        helper = pack_exists("Dm_CoopMagneSnd");
+        LOG("[coop] snd: the partner's Magnesis sounds: %s (hold hum helper %s)\n", on ? "on" : "off", helper ? "in the overlay" : "missing: old overlay");
+    }
+    static unsigned said;
+    if (!avl.mg_h) avl.mg_h = (uint64_t)(uintptr_t)hle_alloc(0x20), avl.mg_move_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    bool av = on && have && avatar.actor && avatar_alive() && avatar.frames >= 30 && local_in_world();
+    bool hold = av && (rs->flags & COOP_FLAG_MAGBEAM) && isfinite(rs->magbeam_tip[0] + rs->magbeam_tip[1] + rs->magbeam_tip[2]);
+    uint64_t now = plat_now_ns();
+    float hand[3] = {avatar.pos[0], avatar.pos[1] + 1.2f, avatar.pos[2]}, b[12];
+    if (av && bone_matrix(c, avatar.actor, "Weapon_L", b)) hand[0] = b[3], hand[1] = b[7], hand[2] = b[11];
+    // the helper: only while holding (its hum is fired once it exists)
+    if (helper && pup_need(c, &magne_snd_pup, hold ? "Dm_CoopMagneSnd" : "")) {
+        snd_helper_place(&magne_snd_pup, hand);
+        if (!slink_live_sound(avl.mg_h) && magne_snd_pup.frames == 3) {
+            bool ok = snd_helper_fire(c, &magne_snd_pup, "Launch", avl.mg_h);
+            if (said++ < 40 || coop_look_log()) LOG("[coop] snd: partner's Magnesis hold hum: Launch -> %s at %.3f s\n", ok ? "live sound" : "no sound", now / 1e9);
+        }
+    }
+    if (hold && !avl.mg_on) {
+        memcpy(avl.mg_tip, rs->magbeam_tip, 12);
+        bool ok = reaction_sound_h(c, "MagneCatchCatch", avl.mg_tip, 0);
+        avl.mg_moving = false, avl.mg_ns = now, avl.mg_still_ns = now;
+        if (said++ < 40 || coop_look_log()) LOG("[coop] snd: partner's Magnesis grabs: MagneCatchCatch -> %s at %.3f s\n", ok ? "live sound" : "no sound", now / 1e9);
+    } else if (hold) {  // the moving loop while the held object moves (over 0.6 m/s; stopped after 0.3 s under 0.25 m/s)
+        double dt = (now - avl.mg_ns) / 1e9;
+        float d2 = 0;
+        for (int i = 0; i < 3; i++) d2 += (rs->magbeam_tip[i] - avl.mg_tip[i]) * (rs->magbeam_tip[i] - avl.mg_tip[i]);
+        float v = dt > 0.001 ? sqrtf(d2) / (float)dt : 0.0f;
+        memcpy(avl.mg_tip, rs->magbeam_tip, 12);
+        avl.mg_ns = now;
+        if (v > 0.25f) avl.mg_still_ns = now;
+        if (!avl.mg_moving && v > 0.6f && v < 60.0f) {
+            avl.mg_moving = reaction_sound_h(c, "MagneCatchMoving", avl.mg_tip, avl.mg_move_h);
+            if (said++ < 40 || coop_look_log()) LOG("[coop] snd: partner's Magnesis moves it: MagneCatchMoving -> %s at %.3f s\n", avl.mg_moving ? "live sound" : "no sound", now / 1e9);
+        } else if (avl.mg_moving && now - avl.mg_still_ns > 300000000ull) {
+            status_effect_stop(c, avl.mg_move_h);
+            avl.mg_moving = false;
+        } else if (avl.mg_moving) reaction_sound_move(avl.mg_move_h, avl.mg_tip);
+    } else if (avl.mg_on) {
+        status_effect_stop(c, avl.mg_move_h);
+        status_effect_stop(c, avl.mg_h);
+        avl.mg_moving = false;
+        bool ok = av && reaction_sound_h(c, "MagneCatchRelease", avl.mg_tip, 0);
+        if (said++ < 40 || coop_look_log()) LOG("[coop] snd: partner's Magnesis lets go: MagneCatchRelease -> %s at %.3f s\n", ok ? "live sound" : "no sound", now / 1e9);
+    }
+    avl.mg_on = hold;
+}
+// The pause-menu Link's eat clips' sound triggers (frame at 30 fps, key), per COOP_EAT_* case (Food and Fairy: none in
+// their clips Eat_OneHand_R / Eat_Fairy; the fairy's EatingFairy is fired here at once).
+static const struct { int frame; const char *key; } eat_snd_keys[COOP_EAT_MAX + 1][6] = {
+    [COOP_EAT_DISH] = {{12, "Eating_L"}, {64, "EatDrinkL"}},
+    [COOP_EAT_SKEWER] = {{12, "Eating_BBQ"}, {66, "EatDrinkL"}, {90, "Eatind_L_End"}},
+    [COOP_EAT_BIZARRE] = {{27, "Eating_S_Hard"}, {28, "Eating_L"}, {90, "Eatind_L_End"}},
+    [COOP_EAT_HARD] = {{10, "Eating_S_Hard"}, {18, "Eating_L"}, {29, "Eating_S"}, {64, "EatDrinkL"}, {90, "Eatind_L_End"}},
+    [COOP_EAT_DRINK] = {{26, "EatDrink"}, {46, "EatSwallow"}},
+    [COOP_EAT_FAIRY] = {{10, "EatingFairy"}},
+};
+static void eat_snd_frame(Cpu *c) {
+    static int on = -1;
+    if (on < 0) {
+        on = snd_on() && look_on("SAVAGEWIND_COOP_EATSND") && pack_exists("Dm_CoopEatSnd");
+        LOG("[coop] snd: the partner's eating sounds: %s\n", on ? "on" : "off (switched off, or no Dm_CoopEatSnd in the overlay)");
+    }
+    static unsigned said;
+    uint64_t now = plat_now_ns();
+    bool av = on && avatar.actor && avatar_alive() && avatar.frames >= 30 && local_in_world();
+    if (av && astree.eat.active && (!avl.es_had || astree.eat.seq != avl.es_seq)) {
+        avl.es_had = true, avl.es_seq = astree.eat.seq, avl.es_kind = astree.eat.kind;
+        avl.es_start_ns = astree.eat.start_ns, avl.es_next = 0, avl.es_end_ns = now + 5000000000ull;
+    }
+    bool want = av && now < avl.es_end_ns;
+    if (!pup_need(c, &eat_snd_pup, want ? "Dm_CoopEatSnd" : "")) return;
+    float at[3] = {avatar.pos[0], avatar.pos[1] + 1.5f, avatar.pos[2]}, b[12];
+    if (bone_matrix(c, avatar.actor, "Head", b)) at[0] = b[3], at[1] = b[7], at[2] = b[11];
+    snd_helper_place(&eat_snd_pup, at);
+    if (avl.es_kind > COOP_EAT_MAX || eat_snd_pup.frames < 2) return;
+    for (; avl.es_next < 6 && eat_snd_keys[avl.es_kind][avl.es_next].key; avl.es_next++) {
+        uint64_t t = avl.es_start_ns + (uint64_t)eat_snd_keys[avl.es_kind][avl.es_next].frame * 1000000000ull / 30;
+        if (now < t) break;
+        const char *key = eat_snd_keys[avl.es_kind][avl.es_next].key;
+        bool ok = snd_helper_fire(c, &eat_snd_pup, key, actsnd_h);
+        if (said++ < 60 || coop_look_log()) LOG("[coop] snd: partner eats (%s): %s -> %s at %.3f s\n", eat_case[avl.es_kind], key, ok ? "live sound" : "no sound", now / 1e9);
+    }
+}
+
 // (polish2, 2026-11-20) The ice block while frozen: "Frozen" (ELink, looping) fired WITH a handle so it can be
 // stopped (A_FX_KILL, avatarfx.inc) on the break / when the state ends. SAVAGEWIND_COOP_FROZENFX=1 turns it on.
 // An XLink handle (0x20 bytes) has two halves, like the game's (FUN_710159f9a0): +0 the ELink effect and its
@@ -595,6 +932,7 @@ static void status_frame(Cpu *c, const CoopState *rs, bool have) {
 // Each frame (game thread, coop.c after the gear puppets are placed).
 static void avatarsnd_frame(Cpu *c, const CoopState *rs, bool have) {
     snd_mute_log();
+    snd_watch_tick();
     if (snd_dev.pending) {
         snd_dev.pending = 0;
         uint64_t a = avatar.actor && avatar_alive() ? avatar.actor : 0;
@@ -616,7 +954,32 @@ static void avatarsnd_frame(Cpu *c, const CoopState *rs, bool have) {
         case SND_DEV_SWING:
             LOG("[coop] snd: dev swing %s -> %s\n", snd_dev.key, swing_fire(c, snd_dev.key) ? "fired" : "no weapon puppet with sounds");
             break;
+        case SND_DEV_GEAR: {  // (PARTNERSND) a key on the partner's bow puppet, else on their shield puppet
+            bool ok = gear_snd_fire(c, COOP_GEAR_BOW, "Dm_CoopW_Bow_", snd_dev.key) ||
+                      gear_snd_fire(c, COOP_GEAR_SHIELD, "Dm_CoopW_Shield_", snd_dev.key);
+            LOG("[coop] snd: dev gear %s (bow %s, shield %s) -> %s at %.3f s\n", snd_dev.key, gear_pup[COOP_GEAR_BOW].name,
+                gear_pup[COOP_GEAR_SHIELD].name, ok ? "live sound" : "no sound", plat_now_ns() / 1e9);
+            break;
+        }
+        case SND_DEV_REACT: {  // (PARTNERSND) a key on the reaction sound emitter, at the avatar (else 3 m from our Link)
+            uint64_t pinfo = g_site.player_info ? LD64(g_site.player_info) : 0, pa = in_guest(pinfo) ? LD64(pinfo + 0x60) : 0;
+            float at[3] = {avatar.pos[0], avatar.pos[1] + 1.0f, avatar.pos[2]};
+            if (!a && in_guest(pa)) {
+                const float *m = (const float *)(uintptr_t)(pa + ACTOR_MTX);
+                at[0] = m[3] + 3 * m[2], at[1] = m[7] + 1.0f, at[2] = m[11] + 3 * m[10];
+            }
+            bool ok = reaction_sound(c, snd_dev.key, at);
+            LOG("[coop] snd: dev reaction %s at %.1f %.1f %.1f -> %s at %.3f s\n", snd_dev.key, at[0], at[1], at[2],
+                ok ? "live sound" : "no sound", plat_now_ns() / 1e9);
+            break;
+        }
         default:
+            if (snd_dev.what == SND_DEV_KEY) {  // (PARTNERSND2: with a handle, so the log says whether it made a sound)
+                if (!actsnd_h) actsnd_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+                LOG("[coop] snd: dev key %s on the avatar -> %s at %.3f s\n", snd_dev.key,
+                    a && avatar_snd_live(c, snd_dev.key, actsnd_h) ? "live sound" : "no sound", plat_now_ns() / 1e9);
+                break;
+            }
             LOG("[coop] snd: dev key %s (%s) on the avatar -> %s\n", snd_dev.key, snd_dev.what == SND_DEV_BOTH ? "both sets" : "sound",
                 a && xl_event(c, a, snd_dev.key, snd_dev.what == SND_DEV_BOTH ? XL_EV_BOTH : XL_EV_SLINK) ? "fired" : "no sound set");
         }
@@ -630,5 +993,9 @@ static void avatarsnd_frame(Cpu *c, const CoopState *rs, bool have) {
     if (local_in_world() && avatar.actor && avatar_alive() && avatar.frames >= 30 && astree.active) snd_write(avatar.actor, &astree.rx);
     steps_frame(c, rs, have);
     swings_frame(c, rs, have);
+    gearsnd_frame(c, rs, have);
+    actsnd_frame(c, rs, have);
+    magne_snd_frame(c, rs, have);
+    eat_snd_frame(c);
     status_frame(c, rs, have);
 }

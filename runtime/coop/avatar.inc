@@ -1043,6 +1043,15 @@ static struct Held held[COOP_GEAR_COUNT], held_find[COOP_GEAR_COUNT];
 static struct Held quiver_held, quiver_find;
 static float quiver_rel[12] = {QUIVER_REL_DEFAULT};
 static bool quiver_rel_said;
+// (QUIVERPOD, 2026-12-12, GitHub #111 bug 2 "the quiver sticks out at Zelda's hip on the other screen") probe_quivertrace:
+// the quiver hangs rigidly from Pod_B (its place there: spread 0.000 while standing, walking, running, crouching,
+// turning, jumping), but in Spine_2 space it moves up to 5 cm and turns up to ~20 deg with the upper body. Measured
+// on OUR Link every frame and put on the partner's Spine_2, it followed our pose, not the partner's. Now it is
+// measured in Pod_B space and put on the avatar's Pod_B. SAVAGEWIND_COOP_QUIVERPOD=0: Spine_2 as before.
+// (default until our Link had a quiver: measured 2026-12-12, probe_quivertrace)
+#define QUIVER_POD_DEFAULT 0.258f, -0.953f, -0.157f, -0.020f, 0.962f, 0.268f, -0.047f, -0.010f, 0.087f, -0.139f, 0.986f, 0.120f
+static float quiver_pod_rel[12] = {QUIVER_POD_DEFAULT};
+static bool quiver_pod_said;
 // (NOCK, 2026-12-09, GitHub #105 "the arrow is not visible in the hand of the player holding a bow") The nocked arrow
 // is its own actor (NormalArrow, FireArrow...) in Link's right hand while the bow is drawn, never sent. Same way as the
 // quiver: our own nocked arrow is measured in Weapon_R space (nock_rel), and the partner's game puts an arrow puppet
@@ -1474,6 +1483,22 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         }
         gear_diag_send(pa, s, k, h->actor, b, m);
     }
+    // (QUIVERPOD) our own quiver's place in Pod_B space: the bone it hangs from
+    if (quiver_held.name[0] && held_alive(&quiver_held) && bone_have[COOP_BONE_POD_B]) {
+        float qm[12], inv[12], r[12];
+        memcpy(qm, (void *)(uintptr_t)(quiver_held.actor + ACTOR_MTX), sizeof qm);
+        if (mtx_inv(bone_now[COOP_BONE_POD_B], inv)) {
+            mtx_mul(inv, qm, r);
+            bool ok = true;
+            for (int i = 0; i < 12; i++) ok = ok && isfinite(r[i]) && fabsf(r[i]) < 2.0f;
+            if (ok) memcpy(quiver_pod_rel, r, sizeof r);
+            if (ok && !quiver_pod_said) {
+                quiver_pod_said = true;
+                LOG("[coop] look: our quiver in Pod_B: %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f (QUIVERPOD)\n",
+                    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11]);
+            }
+        }
+    }
     // (QUIVER) our own quiver's place in Spine_2 space, for the partner's quiver puppet on our screen
     if (quiver_held.name[0] && held_alive(&quiver_held) && bone_have[COOP_BONE_SPINE_2]) {
         float qm[12], inv[12], r[12];
@@ -1483,6 +1508,29 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
             bool ok = true;
             for (int i = 0; i < 12; i++) ok = ok && isfinite(r[i]) && fabsf(r[i]) < 2.0f;
             if (ok) memcpy(quiver_rel, r, sizeof r);
+            // (dev, 2026-12-12, #111 bug 2) SAVAGEWIND_COOP_QUIVERTRACE=1: every 15 frames the quiver's place in the
+            // space of each candidate bone: the one it hangs from keeps a constant place while the body moves
+            static int qt = -1;
+            static unsigned qn, qsaid;
+            if (qt < 0) qt = getenv("SAVAGEWIND_COOP_QUIVERTRACE") && atoi(getenv("SAVAGEWIND_COOP_QUIVERTRACE")) > 0;
+            if (qt && qn++ % 15 == 0 && qsaid++ < 400) {
+                static const char *const cb[] = {"Spine_2", "Spine_1", "Skl_Root", "Waist", "Pod_B", "Pod_C", "Leg_1_R"};
+                char s[900];
+                int k = snprintf(s, sizeof s, "[coop] quivertrace:");
+                for (size_t j = 0; j < sizeof cb / sizeof cb[0] && k < (int)sizeof s - 80; j++) {
+                    float bm[12], bi[12], q[12];
+                    if (!bone_matrix(c, pa, cb[j], bm) || !mtx_inv(bm, bi)) continue;
+                    mtx_mul(bi, qm, q);
+                    k += snprintf(s + k, sizeof s - k, " %s %.3f %.3f %.3f x %.2f %.2f %.2f", cb[j], q[3], q[7], q[11], q[0], q[4], q[8]);
+                }
+                float ai[12], qa[12];
+                if (mtx_inv((const float *)(uintptr_t)(pa + ACTOR_MTX), ai)) {
+                    mtx_mul(ai, qm, qa);
+                    k += snprintf(s + k, sizeof s - k, " | in actor %.3f %.3f %.3f x %.2f %.2f %.2f t %llu", qa[3], qa[7], qa[11],
+                                  qa[0], qa[4], qa[8], (unsigned long long)(plat_now_ns() / 1000000ull));
+                }
+                LOG("%s\n", s);
+            }
             if (ok && !quiver_rel_said) {
                 quiver_rel_said = true;
                 LOG("[coop] look: our quiver in Spine_2: %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f (QUIVER)\n",
@@ -1617,7 +1665,8 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
 }
 
 // -- the avatar side
-struct Pup { uint64_t actor, unit, retry_ns; uint32_t id, area; unsigned frames; bool said; uint8_t bow_pose; char name[48]; };
+struct Pup { uint64_t actor, unit, retry_ns; uint32_t id, area; unsigned frames; bool said; uint8_t bow_pose; char name[48]; uint64_t bind; };  // (bind: HAIRBIND)
+#define A_BIND_DETACH 0x7001533760ull  // (HAIRBIND: clears actor+0x4d0)
 static struct Pup gear_pup[COOP_GEAR_COUNT], armor_pup[COOP_ARMOR_SLOTS], held_pup[COOP_HELD_ITEMS];
 static struct Pup quiver_pup;  // (QUIVER, gear_frame)
 static struct Pup nock_pup;  // (NOCK, gear_frame)
@@ -1627,8 +1676,10 @@ static bool pup_alive(const struct Pup *p) {
     if (!in_guest(p->actor) || !in_guest(p->unit)) return false;
     return LD32(p->unit + UNIT_ID) == p->id && LD64(p->unit + UNIT_ACTOR) == p->actor && LD8(p->actor + PROC_STATE) != 3;
 }
+static void hairneck_unlink(Cpu *c, struct Pup *p);  // (HAIRNECK, coop/ragdoll.inc)
 static void pup_drop(Cpu *c, struct Pup *p) {
     uint64_t a = p->actor;
+    if (p == &armor_pup[0]) hairneck_unlink(c, p);
     // (split-screen playtest 2026-11-26, after a shrine door scene: "a piece of link was left flying". The scene's end
     // makes us "not in the world" for 3 s with no stage load; the avatar itself was deleted, its puppets were only
     // forgotten and stayed where they were. Now a live puppet is deleted unless the area changed (a load deletes it).)
@@ -1638,6 +1689,14 @@ static void pup_drop(Cpu *c, struct Pup *p) {
     bool del = a && pup_alive(p) && (local_in_world() || (env_on("SAVAGEWIND_COOP_PUPDEL", &pupdel_c) &&
                                                           p->area == local_area(area, sizeof area)));
     forget_actor(a);
+    if (p->bind) ST64(p->bind + 0x20, 0);  // (HAIRBINDREQ: no stale body pointer)
+    if (p->bind && a && pup_alive(p)) {  // (HAIRBIND) the bind object is ours: off the actor before it goes
+        Cpu saved = *c;
+        c->x[0] = a;
+        guest_call(c, A_BIND_DETACH);
+        *c = saved;
+    }
+    p->bind = 0;
     p->actor = 0, p->unit = 0, p->id = 0, p->frames = 0, p->name[0] = 0;
     if (del) despawn_now(c, a, ACTOR_DELETE_REASON);
 }
@@ -2288,7 +2347,17 @@ static bool armor_native_dye(Cpu *c, uint64_t actor, int part_hint, int stain, c
     uint32_t ftp = 0xffffffffu, fsp = 0xffffffffu;
     bool has_ftp = false, has_fsp = false;
     int matched = -1;
-    for (int k = 0; k < 3; k++) {
+    // (DYEPART, 2026-12-12, GitHub #99 "host crashes while the partner wears the shared Fierce Deity armor"; probe_i99:
+    // c0000005 write at 0x58 right after the partner's figure got Dm_CoopA_Armor_225_Head in colour 6. The mask's
+    // model has no Head dye anims, so the search went on to the Upper ones of the shared Armor_225 files and dyed the
+    // mask model with the chest's animation and textures.) A puppet (not equipped) only takes the dye anims of its
+    // own part; without them it gets the cloth tint. SAVAGEWIND_COOP_DYEPART=0: off (any part, as before).
+    // Also GitHub #115 (write at 0x40, full Fierce Deity set in colour 1; same game function swgame+7533881 here,
+    // i115_pair.sh: crash with DYEPART=0, none with it on).
+    static int dyepart = -1;
+    if (dyepart < 0) dyepart = look_on("SAVAGEWIND_COOP_DYEPART");
+    int parts_tried = dyepart && original < 0 && part_hint >= 0 && part_hint < 3 ? 1 : 3;
+    for (int k = 0; k < parts_tried; k++) {
         int p = (part_hint + k) % 3;
         uint64_t ss = dye_str_mem + (uint64_t)p * 0x20;
         ftp = model_anim_find(c, mgr, 0, ss);
@@ -2852,12 +2921,24 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         if (pup_need(c, &quiver_pup, want ? "Dm_CoopW_Quiver_001" : "")) {
             CoopGear q;
             memset(&q, 0, sizeof q);
-            q.bone = COOP_BONE_SPINE_2;
-            memcpy(q.rel, quiver_rel, sizeof q.rel);
+            static int qpod = -1;
+            if (qpod < 0) qpod = look_on("SAVAGEWIND_COOP_QUIVERPOD");
+            q.bone = qpod ? COOP_BONE_POD_B : COOP_BONE_SPINE_2;
+            memcpy(q.rel, qpod ? quiver_pod_rel : quiver_rel, sizeof q.rel);
             float m[12];
             if (gear_world(c, &q, m)) {
                 memcpy((void *)(uintptr_t)(quiver_pup.actor + ACTOR_MTX), m, sizeof m);
                 memcpy((void *)(uintptr_t)(quiver_pup.actor + ACTOR_MTX2), m, sizeof m);
+                // (dev, QUIVERTRACE) the puppet in the avatar's own frame, to compare with the sender's quiver
+                static int qt = -1;
+                static unsigned qn, qsaid;
+                if (qt < 0) qt = getenv("SAVAGEWIND_COOP_QUIVERTRACE") && atoi(getenv("SAVAGEWIND_COOP_QUIVERTRACE")) > 0;
+                float ai[12], r[12];
+                if (qt && qn++ % 15 == 0 && qsaid++ < 400 && mtx_inv((const float *)(uintptr_t)(avatar.actor + ACTOR_MTX), ai)) {
+                    mtx_mul(ai, m, r);
+                    LOG("[coop] quiverpup: in actor %.3f %.3f %.3f x %.2f %.2f %.2f t %llu\n", r[3], r[7], r[11], r[0], r[4], r[8],
+                        (unsigned long long)(plat_now_ns() / 1000000ull));
+                }
             }
         }
     }
@@ -2982,6 +3063,194 @@ static void hc_scan(Cpu *c, const char *who, uint64_t actor) {  // (dev) which h
     buf[n] = 0;
     LOG("[coop] headcmp: %s has bones:%s\n", who, buf);
 }
+static uint64_t as_layer_rec(uint64_t actor, int s, int l);  // (coop/astree.inc, later in this file)
+static const char *as_layer_name(uint64_t rec);
+static uint64_t as_layer_time(Cpu *c, uint64_t rec);
+// (dev, HEADPATH) one actor's AS layers 0.0 / 1.0 / 3.0 as "name@frame" into s
+static void hp_layers(Cpu *c, uint64_t a, char *s, size_t cap) {
+    static const int sl[9][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}, {2, 0}, {3, 0}, {3, 1}, {3, 2}, {4, 0}};
+    size_t n = 0;
+    s[0] = 0;
+    for (int j = 0; j < 9 && n < cap - 1; j++) {
+        uint64_t rec = as_layer_rec(a, sl[j][0], sl[j][1]), tm = rec ? as_layer_time(c, rec) : 0;
+        const char *nm = rec ? as_layer_name(rec) : "-";
+        if (!*nm && j) continue;  // (empty layers left out, but 0.0)
+        n += (size_t)snprintf(s + n, cap - n, " %d.%d=%s@%.1fw%.2f", sl[j][0], sl[j][1], nm, tm ? LDF32(tm + 4) : -1.0f,
+                              rec ? LDF32(rec + 0x10) : -1.0f);
+    }
+}
+
+// (HEADFIX, 2026-12-12, the user's split-screen recordings: on the other screen the exhausted Zelda's head moved out
+// of her hair.) The head / hair puppet animates its OWN skeleton (the look's head model) with the same clips as the
+// avatar's body; worn armor on the real player animates nothing and uses the player's skeleton. Logged in the user's
+// play (HEADPATH): during StaminaOut both played the same layers at the same frames (and the two animation archives
+// are byte-identical but for their name), yet the puppet's Head turned up to 45 degrees away from the body's Head as
+// the bend deepened (0 upright): its skeleton answers the same clip differently. So each frame the puppet's Head is
+// put where the body's is. The correction is a pose difference only, from each skeleton's own Head relative to its own
+// Skl_Root (Hb, Hp: independent of where either actor stands), turned into world space about the body's Skl_Root and
+// applied to the plain avatar matrix A: P = BR * Hb * inv(Hp) * inv(BR) * A. Nothing written before feeds back (a first
+// try with P = BodyHead * inv(PupHead) * P_now drifted 2 m in a test: the skeleton is built from an older matrix).
+// No correction (the plain A) when a bone is unreadable or the heads differ by more than 0.35 m / 75 degrees in pose.
+// SAVAGEWIND_COOP_HEADFIX=0: off.
+// (HAIRBIND, 2026-12-12, the neck was still off after HEADFIX) The game's own way to keep worn armor on Link
+// (static RE): an armor actor puts a model-bind object (class vtable
+// 0x7001d2aa08) at actor+0x4d0; each frame the generic actor model update 0x7001525f3c calls its apply
+// 0x700118f6c0, which copies the wearer's actor matrix and every same-named bone's LOCAL transform into the armor's
+// skeleton (Link's own hair has no AS: its pose is only this copy). Here the hair puppet gets one, pointed at the
+// avatar body. Off unless SAVAGEWIND_COOP_HAIRBIND=1 (dev: NOT better yet). Live 2026-12-12 (local/bind_run.sh, close
+// staging): the game's own update never ran the apply for our puppet (map stayed empty); called from our frame hook
+// (HAIRBINDCALL) it maps 101 bones, but the puppet's own AS overwrites them (no change) and with the puppet's ASUser
+// Dummy (test overlay local/overlay-noas) it lands 1-2 frames late: head p99 8.8 deg in StaminaOut, 30 cm behind at
+// a sprint, vs HEADFIX p99 2.6 / max 4.8. Next: find why 0x7001525f3c skips our Dm_ puppet (the generic actor calc
+// 0x700151f9d4 path), so the game applies it in step. Memory is ours (hle_alloc, never freed): the bone refs
+// are linked into both models' lists, and freed/reused refs crashed once (ears accessors, 2026-11-20).
+#define A_BIND_CTOR 0x700118f578ull
+#define A_BIND_SETWEARER 0x7001517e60ull
+#define A_BIND_ATTACH 0x7001533750ull
+#define A_MODEL_BONECOUNT 0x7000f76fd8ull
+#define A_BONEREF_CTOR 0x7000f78e0cull
+static bool hairbind(Cpu *c, struct Pup *p) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_COOP_HAIRBIND") && atoi(getenv("SAVAGEWIND_COOP_HAIRBIND")) > 0;
+    if (!on || !in_guest(avatar.actor) || !in_guest(p->actor)) {
+        if (p->bind) ST64(p->bind + 0x20, 0);
+        return false;
+    }
+    uint64_t pa = p->actor, model = LD64(pa + 0x4e0);
+    if (!p->bind) {
+        static int tries;
+        if (!in_guest(model) || LD64(pa + 0x4d0) || (LD32(pa + 0x520) & 0x20)) {
+            if (tries++ < 5)
+                LOG("[coop] hairbind: not attached (model %llx, +0x4d0 %llx, +0x520 %x)\n", (unsigned long long)model,
+                    (unsigned long long)LD64(pa + 0x4d0), LD32(pa + 0x520));
+            return false;
+        }
+        Cpu saved = *c;
+        c->x[0] = model;
+        guest_call(c, A_MODEL_BONECOUNT);
+        uint32_t n = (uint32_t)c->x[0];
+        *c = saved;
+        if (n == 0 || n > 4096) return false;
+        uint64_t obj = (uint64_t)(uintptr_t)hle_alloc(0x80), arr = (uint64_t)(uintptr_t)hle_alloc(8 + n * 0x70ull);
+        if (!obj || !arr) return false;
+        c->x[0] = obj;
+        guest_call(c, A_BIND_CTOR);
+        *c = saved;
+        ST64(arr, n);
+        for (uint32_t k = 0; k < n; k++)
+            for (int h = 0; h < 2; h++) {
+                c->x[0] = arr + 8 + k * 0x70ull + h * 0x38ull;
+                guest_call(c, A_BONEREF_CTOR);
+                *c = saved;
+            }
+        ST32(obj + 0x28, n), ST64(obj + 0x30, arr + 8), ST32(obj + 0x3c, 1);
+        c->x[0] = obj + 8, c->x[1] = avatar.actor, c->x[2] = 0;
+        guest_call(c, A_BIND_SETWEARER);
+        *c = saved;
+        c->x[0] = pa, c->x[1] = obj;
+        guest_call(c, A_BIND_ATTACH);
+        *c = saved;
+        p->bind = obj;
+        LOG("[coop] hairbind: %s bound to the body (%u bone slots; body +0x64 %u +0x685 %x; pup +0x518 %x)\n", p->name, n,
+            LD32(avatar.actor + 0x64), LD8(avatar.actor + 0x685), LD32(pa + 0x518));
+        return false;
+    }
+    Cpu saved = *c;  // (each frame, as the armor AI does: the body may have been made again)
+    c->x[0] = p->bind + 8, c->x[1] = avatar.actor, c->x[2] = 0;
+    guest_call(c, A_BIND_SETWEARER);
+    *c = saved;
+    // (research 2026-12-12 evening: the game does call the apply in the generic actor
+    // calc, but its wearer lookup 0x70015198cc refuses a wearer in the same job priority group as the requester (body
+    // and puppet are both NPC actors; Link and his hair are not) unless the requester IS the wearer: the requester is
+    // bind+0x20 when set (the game's own parent path 0x70012233ac sets it). SAVAGEWIND_COOP_HAIRBINDREQ=0: not set.)
+    static int req = -1;
+    if (req < 0) req = !(getenv("SAVAGEWIND_COOP_HAIRBINDREQ") && !strcmp(getenv("SAVAGEWIND_COOP_HAIRBINDREQ"), "0"));
+    if (req) ST64(p->bind + 0x20, avatar.actor);
+    static unsigned said;
+    if (said < 3 && p->frames > 40 + said * 300)
+    {
+        uint64_t pinfo = player_info_ptr(), pl = pinfo ? LD64(pinfo + 0x60) : 0;
+        said++, LOG("[coop] hairbind: map %u bones, state %u, pup +0x4d0 %s; body +0x685 %x, our Link +0x64 %x +0x685 %x\n",
+                    LD32(p->bind + 0x38), LD32(p->bind + 0x3c), LD64(pa + 0x4d0) == p->bind ? "ours" : "NOT ours",
+                    LD8(avatar.actor + 0x685), in_guest(pl) ? LD32(pl + 0x64) : 0, in_guest(pl) ? LD8(pl + 0x685) : 0);
+    }
+    // (live 2026-12-12: the game never ran the apply for our puppet (map stayed empty, state 1) although real Link's
+    // hair bind is set up the same way (+0x8b0, map 8, state 2)) we call the apply 0x700118f6c0(bind, puppet) ourselves
+    // each frame. SAVAGEWIND_COOP_HAIRBINDCALL=0: off.
+    static int callit = -1;
+    if (callit < 0) callit = getenv("SAVAGEWIND_COOP_HAIRBINDCALL") && !strcmp(getenv("SAVAGEWIND_COOP_HAIRBINDCALL"), "1");
+    if (callit) {
+        c->x[0] = p->bind, c->x[1] = pa;
+        guest_call(c, 0x700118f6c0ull);
+        uint64_t r = c->x[0];
+        *c = saved;
+        static unsigned rs;
+        if (rs < 4 && p->frames > 30 + rs * 200)
+            rs++, LOG("[coop] hairbind: apply called: returned %llu, map %u, state %u\n", (unsigned long long)(r & 0xff),
+                      LD32(p->bind + 0x38), LD32(p->bind + 0x3c));
+    }
+    return LD32(p->bind + 0x3c) == 2;  // (until the map is built: placed by us as before)
+}
+
+static bool hairneck(Cpu *c, struct Pup *p);  // (HAIRNECK, coop/ragdoll.inc)
+static bool headfix(Cpu *c, uint64_t pup, float out[12]) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_HEADFIX");
+    if (!on) return false;
+    float bh[12], ph[12], br[12], pr[12], bri[12], pri[12], hb[12], hp[12], hpi[12], d[12], t[12], corr[12];
+    if (!bone_matrix(c, avatar.actor, "Head", bh) || !bone_matrix(c, pup, "Head", ph) ||
+        !bone_matrix(c, avatar.actor, "Root", br) || !bone_matrix(c, pup, "Root", pr) || !mtx_inv(br, bri) ||
+        !mtx_inv(pr, pri))
+        return false;
+    mtx_mul(bri, bh, hb), mtx_mul(pri, ph, hp);
+    if (!mtx_inv(hp, hpi)) return false;
+    mtx_mul(hb, hpi, d);  // (in the root's frame)
+    // (2026-12-12, user's play: the gap opens ~7 degrees a frame and the bones we read are a frame or two old, so the
+    // correction lagged: up to 17 degrees left) LEAD: d is pushed ahead by its own change since the last frame, `lead`
+    // times (SAVAGEWIND_COOP_HEADFIXLEAD, 0..3, default 1). A change bigger than 20 degrees a frame (a new pose) is not
+    // pushed.
+    {
+        static int lead = -1;
+        static float dprev[12];
+        static bool have_prev;
+        static uint64_t prev_pup;
+        if (lead < 0) {
+            const char *e = getenv("SAVAGEWIND_COOP_HEADFIXLEAD");
+            lead = e && *e ? atoi(e) : 1;
+            if (lead < 0 || lead > 3) lead = 1;
+        }
+        float cur[12], dpi[12], step[12], tmp[12];
+        memcpy(cur, d, sizeof cur);
+        if (have_prev && prev_pup == pup && lead > 0 && mtx_inv(dprev, dpi)) {
+            mtx_mul(d, dpi, step);  // (this frame's change: d = step * dprev)
+            if (step[0] + step[5] + step[10] > 1 + 2 * 0.9397f)  // (cos 20 degrees)
+                for (int k = 0; k < lead; k++) mtx_mul(step, d, tmp), memcpy(d, tmp, sizeof tmp);
+        }
+        memcpy(dprev, cur, sizeof dprev), have_prev = true, prev_pup = pup;
+    }
+    float dx = hb[3] - hp[3], dy = hb[7] - hp[7], dz = hb[11] - hp[11];
+    if (dx * dx + dy * dy + dz * dz > 0.35f * 0.35f) return false;
+    // rotation part of d (scale ~1): trace = 1 + 2 cos(angle); 75 degrees -> 1.518
+    if (!(d[0] + d[5] + d[10] > 1.518f)) return false;
+    // (2026-12-12) measured from "Root" (the model's own root, the same in both figures), not "Skl_Root": the hips are
+    // what turns differently in the hair figure (up to 10 degrees in the exhausted stop), so measuring from them put the
+    // head in place but left it tilted (user's play 14:29: 0.5 cm off, still 10 degrees). A pup head 20 degrees off
+    // (dev probe) showed the actor matrix's rotation reaches the bones in full.
+    mtx_mul(br, d, t), mtx_mul(t, bri, corr);
+    mtx_mul(corr, (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX), out);
+    for (int k = 0; k < 12; k++)
+        if (!isfinite(out[k])) return false;
+    // the corrected root must stay near the body's (the head is ~1.6 m up: 75 degrees about it moves the feet ~2 m)
+    const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    float ex = out[3] - am[3], ey = out[7] - am[7], ez = out[11] - am[11];
+    if (ex * ex + ey * ey + ez * ez > 2.5f * 2.5f) return false;
+    static unsigned said;
+    float ang = acosf(fmaxf(-1, fminf(1, (d[0] + d[5] + d[10] - 1) / 2))) * 57.2958f;
+    if (ang > 5 && said++ < 20) LOG("[coop] headfix: the hair puppet's head was %.0f degrees / %.2f m off the body's: placed on it\n",
+                                    ang, sqrtf(dx * dx + dy * dy + dz * dz));
+    return true;
+}
+
 static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_ARMOR");
@@ -3000,6 +3269,19 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
         p->frames++;
         if (p->frames == 6) armor_resync = true, changed = true;  // (its AS and model are ready by then)
         if (p->frames == 6) hair_tex_bind(c, p);  // (2026-12-02 coop-hair: the body's hair textures)
+        float fixed[12];
+        if (i == 0 && p->frames >= 6 && hairbind(c, p)) continue;  // (HAIRBIND: the game places it from the body)
+        // (HAIRNECK, coop/ragdoll.inc: the trunk-to-head bones placed by modifiers; the actor matrix stays the body's)
+        if (i == 0 && p->frames >= 6 && hairneck(c, p)) {
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), 48);
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX2), 48);
+            continue;
+        }
+        if (i == 0 && p->frames >= 6 && headfix(c, p->actor, fixed)) {
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), fixed, 48);
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), fixed, 48);
+            continue;
+        }
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), 48);
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX2), 48);
     }
@@ -3035,6 +3317,119 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
             }
             static uint64_t scanned_own;
             if (in_guest(it) && it != scanned_own && LD8(it + PROC_STATE) != 3) { scanned_own = it; hc_scan(c, "OWN hair", it); }
+        }
+    }
+    // (dev, 2026-12-12 hair whip) SAVAGEWIND_COOP_HEADPATH=1: every frame, the Head bone in world space of our own
+    // player (own) and of the hair copy (copy), with the frame time: their accelerations show whether the copy's hair
+    // root moves in steps the real one never makes.
+    static int hp = -1;
+    static unsigned hpn;
+    if (hp < 0) { const char *e = getenv("SAVAGEWIND_COOP_HEADPATH"); hp = e && *e == '1'; }
+    // (dev, same) the cloth wind/drag actions: physinst actor+0x578, cloth set +0xd8, entries
+    // at set+0x20 (count +0x18, stride 0x40), entry+0x20 the action: +0x22 enabled, +0x24 wind velocity, +0x30 drag
+    extern bool freecam_game_view(float eye[3], float at[3]);
+    static unsigned hpw;
+    static uint64_t hp_own_hair;  // (our own worn hair actor, refreshed with the wind lines)
+    if (hp && !(++hpw % 30) && hpn < 60000) {
+        uint64_t own_hair = 0;
+        uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
+        uint64_t equip = in_guest(pa) ? LD64(pa + PLAYER_EQUIP) : 0;
+        if (!outfit_out) outfit_out = (uint64_t)(uintptr_t)hle_alloc(0x20);
+        if (in_guest(equip) && outfit_out) {
+            memset((void *)(uintptr_t)outfit_out, 0, 0x20);
+            Cpu saved = *c;
+            c->x[0] = equip + 0x10; c->x[1] = outfit_out;
+            guest_call(c, A_EQUIP_GET);
+            own_hair = LD64(outfit_out + 8);
+            *c = saved;
+            c->x[0] = outfit_out;
+            guest_call(c, 0x7001126464ull);  // (A_HANDLE_RELEASE)
+            *c = saved;
+        }
+        hp_own_hair = own_hair;
+        static unsigned obl;  // (HAIRBIND RE) our own Link's hair: its bind object, as the game set it up
+        if (in_guest(own_hair) && obl++ < 6) {
+            uint64_t b = LD64(own_hair + 0x4d0);
+            LOG("[coop] hairbind RE: own hair %llx +0x4d0 %llx (+0x8b0 %s) vt %llx map %u state %u +0x40 %u | hair +0x518 %x "
+                "+0x520 %x | Link %llx bytes 680..687 %016llx +0x64 %08x | body bytes 680..687 %016llx +0x64 %08x\n",
+                (unsigned long long)own_hair, (unsigned long long)b, b == own_hair + 0x8b0 ? "yes" : "no",
+                in_guest(b) ? (unsigned long long)LD64(b) : 0ull, in_guest(b) ? LD32(b + 0x38) : 0, in_guest(b) ? LD32(b + 0x3c) : 0,
+                in_guest(b) ? LD8(b + 0x40) : 0, LD32(own_hair + 0x518), LD32(own_hair + 0x520), (unsigned long long)pa,
+                in_guest(pa) ? (unsigned long long)LD64(pa + 0x680) : 0ull, in_guest(pa) ? LD32(pa + 0x64) : 0,
+                in_guest(avatar.actor) ? (unsigned long long)LD64(avatar.actor + 0x680) : 0ull,
+                in_guest(avatar.actor) ? LD32(avatar.actor + 0x64) : 0);
+        }
+        uint64_t who[2] = {own_hair, (av && armor_pup[0].actor && pup_alive(&armor_pup[0])) ? armor_pup[0].actor : 0};
+        for (int w = 0; w < 2; w++) {
+            uint64_t a = who[w];
+            if (!in_guest(a) || LD8(a + PROC_STATE) == 3) continue;
+            uint64_t pi = LD64(a + 0x578), cs = in_guest(pi) ? LD64(pi + 0xd8) : 0;
+            if (!in_guest(cs)) { LOG("[coop] hairwind %s: no cloth set\n", w ? "copy" : "own"); continue; }
+            uint32_t n = LD32(cs + 0x18);
+            uint64_t ents = LD64(cs + 0x20);
+            char buf[320];
+            size_t bn = 0;
+            for (uint32_t i = 0; i < n && i < 6 && in_guest(ents); i++) {
+                uint64_t e = ents + i * 0x40, act = LD64(e + 0x20);
+                if (!in_guest(act)) { bn += (size_t)snprintf(buf + bn, sizeof buf - bn, " [%u no action]", i); continue; }
+                float v[3], k;
+                memcpy(v, (void *)(uintptr_t)(act + 0x24), 12);
+                memcpy(&k, (void *)(uintptr_t)(act + 0x30), 4);
+                bn += (size_t)snprintf(buf + bn, sizeof buf - bn, " [%u on %u wind %.2f %.2f %.2f drag %.2f]", i,
+                                       LD8(act + 0x22), v[0], v[1], v[2], k);
+                if (bn >= sizeof buf - 60) break;
+            }
+            uint32_t f70 = LD32(cs + 0x70);
+            float sv[3];
+            memcpy(sv, (void *)(uintptr_t)(cs + 0x64), 12);
+            LOG("[coop] hairwind %s: %u cloths%s | set +0x70 %x wind in %.2f %.2f %.2f\n", w ? "copy" : "own", n, buf, f70,
+                sv[0], sv[1], sv[2]);
+        }
+    }
+    if (hp && hpn < 60000) {
+        float m[12];
+        uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
+        double t = (double)(plat_now_ns() % 1000000000000ull) / 1e9;
+        float tip[12] = {0};
+        if (in_guest(pa) && bone_matrix(c, pa, "Head", m)) {
+            if (!(in_guest(hp_own_hair) && LD8(hp_own_hair + PROC_STATE) != 3 && bone_matrix(c, hp_own_hair, hc_cloth(), tip)))
+                memset(tip, 0, sizeof tip);
+            hpn++, LOG("[coop] headpath own t %.4f %.4f %.4f %.4f tip %.4f %.4f %.4f\n", t, m[3], m[7], m[11], tip[3], tip[7],
+                       tip[11]);
+        }
+        if (av && armor_pup[0].actor && armor_pup[0].frames >= 6 && pup_alive(&armor_pup[0]) &&
+            bone_matrix(c, armor_pup[0].actor, "Head", m)) {
+            const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+            if (!bone_matrix(c, armor_pup[0].actor, hc_cloth(), tip)) memset(tip, 0, sizeof tip);
+            float bh[12] = {0}, cx = 0, cy = 0, cz = 0;  // (the body's own Head bone, and the camera: freecam view)
+            if (!bone_matrix(c, avatar.actor, "Head", bh)) memset(bh, 0, sizeof bh);
+            float eye[3], at[3];
+            if (freecam_game_view(eye, at)) cx = eye[0], cy = eye[1], cz = eye[2];
+            hpn++, LOG("[coop] headpath copy t %.4f %.4f %.4f %.4f actor %.4f %.4f %.4f tip %.4f %.4f %.4f body %.4f %.4f %.4f "
+                       "rot %.3f cam %.2f %.2f %.2f as %s\n", t, m[3], m[7], m[11], am[3], am[7], am[11], tip[3], tip[7], tip[11],
+                       bh[3], bh[7], bh[11], m[0] * bh[0] + m[4] * bh[4] + m[8] * bh[8] + m[1] * bh[1] + m[5] * bh[5] + m[9] * bh[9] +
+                       m[2] * bh[2] + m[6] * bh[6] + m[10] * bh[10], cx, cy, cz, avatar.as);
+            char lb[400], lh[400];
+            hp_layers(c, avatar.actor, lb, sizeof lb), hp_layers(c, armor_pup[0].actor, lh, sizeof lh);
+            LOG("[coop] headpath layers body%s | hair%s\n", lb, lh);
+            // each trunk bone: the angle between body and hair (world), and the hair bone's offset (cm)
+            static const char *const chain[] = {"Root", "Skl_Root", "Waist", "Spine_1", "Spine_2", "Neck", "Head", "Ankle_L", "Ankle_R"};
+            char cb[400];
+            size_t cn = 0;
+            for (int k = 0; k < 9; k++) {
+                float x[12], y[12];
+                if (!bone_matrix(c, avatar.actor, chain[k], x) || !bone_matrix(c, armor_pup[0].actor, chain[k], y)) {
+                    cn += (size_t)snprintf(cb + cn, sizeof cb - cn, " %s -", chain[k]);
+                    continue;
+                }
+                float tr = x[0] * y[0] + x[4] * y[4] + x[8] * y[8] + x[1] * y[1] + x[5] * y[5] + x[9] * y[9] + x[2] * y[2] +
+                           x[6] * y[6] + x[10] * y[10];
+                float dd = sqrtf((x[3] - y[3]) * (x[3] - y[3]) + (x[7] - y[7]) * (x[7] - y[7]) + (x[11] - y[11]) * (x[11] - y[11]));
+                cn += (size_t)snprintf(cb + cn, sizeof cb - cn, " %s %.1f/%.0f", chain[k],
+                                       acosf(fmaxf(-1, fminf(1, (tr - 1) / 2))) * 57.2958f, dd * 100);
+            }
+            const float *vb = (const float *)(uintptr_t)(avatar.actor + 0x400), *vh = (const float *)(uintptr_t)(armor_pup[0].actor + 0x400);
+            LOG("[coop] headpath chain%s | vel body %.3f %.3f %.3f hair %.3f %.3f %.3f\n", cb, vb[0], vb[1], vb[2], vh[0], vh[1], vh[2]);
         }
     }
     if (hc && av && armor_pup[0].actor && armor_pup[0].frames >= 6 && pup_alive(&armor_pup[0]) && !(++hcf % 6) && hcn < 20000) {

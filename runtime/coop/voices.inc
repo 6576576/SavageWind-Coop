@@ -59,6 +59,24 @@ static bool lookvoice_audible(void) {
     }
     return on;
 }
+// (LVPAUSE, 2026-12-12, GitHub #116 FairoxSama: "the extra player isn't muted" in the pause menu / map / weapon wheel)
+// The game mutes its own world sounds while a menu is open (also with Live World on), but the partner's look voice is
+// our own SDL stream, outside the game's mixer: it went on. While this game has any pause bit set, no partner voice
+// starts and one already playing is cut (lookvoice_pause_frame, every game frame). SAVAGEWIND_COOP_LVPAUSE=0: off.
+static bool lookvoice_paused(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_LVPAUSE") && !strcmp(getenv("SAVAGEWIND_COOP_LVPAUSE"), "0"));
+    return on && g_site.pause_state && LD32(g_site.pause_state) != 0;
+}
+static void lookvoice_pause_frame(void) {
+    static bool was;
+    bool now = lookvoice_paused();
+    if (now && !was && lookvoice_stream) {
+        SDL_ClearAudioStream(lookvoice_stream);
+        LOG("[coop] look voice: menu open here: the partner's voice is cut (LVPAUSE)\n");
+    }
+    was = now;
+}
 // (#30) The device: split player 2 on its own device plays them there (as runtime/services/audio.c output_device)
 static SDL_AudioDeviceID lookvoice_device(void) {
     const char *sw = getenv("SAVAGEWIND_COOP_LOOKVOICESPLIT");
@@ -202,6 +220,7 @@ static bool lookvoice_bank_load(int look) {
 static bool lookvoice_play_key(const char *key, float dist, int look_override) {
     lookvoice_read();
     if ((look_override <= 0 || look_override == LOOKVOICE_GAME) && !lookvoice_audible()) return false;
+    if (look_override <= 0 && lookvoice_paused()) return false;  // (LVPAUSE, #116: a menu is open here)
     int look = look_override > 0 ? look_override : lookvoice_partner_look();
     if (!lookvoice_bank_load(look)) return false;
     int rate = 0;

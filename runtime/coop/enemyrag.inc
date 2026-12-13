@@ -312,6 +312,11 @@ static struct ERagIn {
     bool frame_held[4];
     uint64_t held_inst[4];
     char name[48];
+    bool up_held;  // (ERAGUPHOLD)
+    bool no_own;   // (GETUPFIX) its own knock-down did not take: drawn like a standing copy (held AS, no bodies)
+    bool cut;      // (GETUPFIX) the runner is up: the pose lets go fast
+    bool gap;      // (GETUPFIX) the knock-down pose stopped coming
+    bool r_blown;  // (GETUPFIX) the runner's AS was BlownOff last time it was read
 } erag_in[ERAG_IN];
 
 // (2026-12-09, split-screen test: the copied body glitched; log: 50-150 deg off while the throw moves) D is
@@ -594,7 +599,7 @@ static void erag_apply(Cpu *c, struct ERagIn *s, float dt, bool want, const Coop
     // (2026-12-10: the 0.15 s blend-in mixed the copy's own pose into exactly the throw's fastest part, 20-55 deg off)
     // an enemy's copy takes the pose at once
     if (want) s->w = 1;
-    else s->w -= dt / RAG_OUT_S;
+    else s->w -= dt / (s->cut ? 0.08f : RAG_OUT_S);
     s->w = s->w > 1 ? 1 : s->w < 0 ? 0 : s->w;
     if (!s->have_target) s->w = 0;
     float a_now[12];
@@ -623,12 +628,36 @@ static void erag_apply(Cpu *c, struct ERagIn *s, float dt, bool want, const Coop
     if (added || !s->parents_done) erag_parents(s);
     int32_t life_here = (int32_t)LD32(s->actor + ENEMY_LIFE);
     if (fresh) s->down = (p->flags & COOP_EPOSE_DOWN) != 0;
-    if (life_here > 0 && !s->down) erag_freeze(c, s);  // (a knock-down: its own get-up must not wait)
+    if (life_here > 0 && (!s->down || s->no_own)) erag_freeze(c, s);  // (a knock-down: its own get-up must not wait)
     bool own_down = false;
-    if (s->down && life_here > 0) {
+    if (s->down && life_here > 0 && !s->no_own) {
         char das[64] = "";
         player_as_name(c, s->actor, das, sizeof das);
         own_down = !strncmp(das, "BlownOff", 8) || !strncmp(das, "Down", 4);
+    }
+    // (ERAGUPHOLD, 2026-12-12, user split video 17-20-01 1:02.7-1:03.1 at 60 fps: the copy getting up lifts, drops back,
+    // lifts, then jumps upright in one frame; the runner's does not) Our modifiers are worked out from last frame's
+    // animated pose, and its own DownRecover moves fast, so they fight it. Its own get-up is held still (as erag_freeze
+    // does for a standing copy), so the runner's pose is drawn exactly; when the runner's is up, DOWNCOPY ends and the
+    // copy plays the runner's next AS (enemies_frame.inc). If the pose stops coming, w fades and the hold lets go.
+    // SAVAGEWIND_COOP_ERAGUPHOLD=0: off.
+    if (own_down && life_here > 0 && eraguphold_on()) {
+        char hs[64] = "";
+        player_as_name(c, s->actor, hs, sizeof hs);
+        if (!strncmp(hs, "DownRecover", 11)) {
+            if (!s->up_held && erag_said++ < 200)
+                LOG("[coop] enemyrag: %s %u gets up: its own get-up held, the runner's pose drawn (ERAGUPHOLD)\n", s->name, s->hash);
+            s->up_held = true;
+            erag_freeze(c, s);
+            // (GETUPFIX, fix3 60 fps logs: the drawn body lagged the runner's 2-3 frames into the hop while ERAGUP
+            // waited for the bodies to be 0.2 m off two frames in a row) its own get-up is held: the bodies no longer
+            // matter, the bones take the pose from the first frame
+            if (getupfix_on() && s->drive_ready && !s->drive_off) {
+                s->drive_off = true;
+                if (erag_said++ < 200)
+                    LOG("[coop] enemyrag: %s %u gets up: pose by the bones from its first frame (GETUPFIX)\n", s->name, s->hash);
+            }
+        }
     }
     float W[COOP_POSE_BONES][12];
     bool have[COOP_POSE_BONES];
@@ -773,6 +802,8 @@ static void erag_recv(Cpu *c, uint64_t now) {
         CoopEnemyPose p;
         double age = 99;
         if (!coop_net_remote_enemy_pose(e->hash, &p, &age) || age > 0.3 || !(p.flags & COOP_POSE_ACTIVE)) continue;
+        // (GETUPFIX: a knock-down pose is let go at 0.2 s old; a slot made again from it then snapped back for a frame)
+        if (getupfix_on() && (p.flags & COOP_EPOSE_DOWN) && age > 0.15) continue;
         int k, freek = -1;
         for (k = 0; k < ERAG_IN; k++) {
             if (erag_in[k].actor == e->actor && erag_in[k].hash == e->hash) break;
@@ -803,12 +834,57 @@ static void erag_recv(Cpu *c, uint64_t now) {
         bool fresh = coop_net_remote_enemy_pose(s->hash, &p, &age) && age < 0.5;
         int32_t life = (int32_t)LD32(s->actor + ENEMY_LIFE);
         bool want = (fresh && (p.flags & COOP_POSE_ACTIVE)) || (s->have_target && life <= 0);  // (dead here: it holds)
+        if (s->cut && life > 0) want = false;  // (GETUPFIX: erag_cut)
         if (fresh) s->fresh_ns = now, s->dying = !(p.flags & COOP_EPOSE_DOWN);
+        // (GETUPFIX) A living knock-down. (a) Up again there: the runner sends the pose only while its AS is
+        // BlownOff / Down*, every tick, but the last packet counted as fresh for 0.5 s more and w then faded 0.35 s, while
+        // our copy already played Turn / BattleWait: 0.85 s of the old pose bent over a live one (base1: 43-74 deg). A
+        // pose older than 0.2 s now means the runner's is up: it lets go at once and fast. (The enemy AS stream is no
+        // judge of that: fix2, it still said BattleWait at the start of a BlownOff.) (b) Knocked down again while this
+        // slot still holds the last one's get-up (the pose comes again after a gap, or the runner's AS turns BlownOff):
+        // ERAGDRIVE never ran again (drive_tried / drive_off kept) and DownRecover started 40-75 deg off. The
+        // per-knock-down state starts over.
+        if (getupfix_on() && life > 0 && s->down) {
+            bool flowing = fresh && age < 0.2 && (p.flags & COOP_POSE_ACTIVE) && (p.flags & COOP_EPOSE_DOWN);
+            float gp[3], gr[4];
+            double gage = 99;
+            char gas[32] = "";
+            bool gblown = coop_net_remote_enemy_pos(s->hash, gp, gr, &gage, gas, sizeof gas) && gage < 0.3 &&
+                          !strncmp(gas, "BlownOff", 8);
+            if (!flowing) {
+                if (!s->cut && s->w > 0 && erag_said++ < 200)
+                    LOG("[coop] enemyrag: %s %u: the runner's is up (no knock-down pose for %.2f s): pose let go (GETUPFIX)\n",
+                        s->name, s->hash, age);
+                s->cut = true, s->gap = true, want = false;
+            } else if (s->gap || (gblown && !s->r_blown && (s->up_held || s->drive_off || s->no_own))) {
+                if (erag_said++ < 200)
+                    LOG("[coop] enemyrag: %s %u: knocked down again there: a new knock-down here (GETUPFIX)\n", s->name,
+                        s->hash);
+                s->drive_tried = s->drive_ready = s->drive_off = s->have_rbo = s->have_tp = s->up_held = false;
+                s->no_own = s->cut = s->gap = false, s->off_frames = s->drive_tries = 0;
+                for (int l = 0; l < 4; l++) s->frame_held[l] = false;
+            }
+            s->r_blown = gblown;
+        }
         // (the throw lay still, the copy's death not applied yet: the pose let go for that moment and it sat up)
         if (eragdie_on() && s->dying && s->have_target && now - s->fresh_ns < 1500000000ull) want = true;
         erag_apply(c, s, dt, want, &p, fresh, age);
         if (s->w <= 0 && !want) erag_release(c, s, true);
     }
+}
+
+// (GETUPFIX, enemies_frame.inc) the copy's copied knock-down ended because the runner's is up: the pose lets go now
+static void erag_cut(uint32_t hash) {
+    for (int k = 0; k < ERAG_IN; k++)
+        if (erag_in[k].actor && erag_in[k].hash == hash && erag_in[k].down) erag_in[k].cut = true;
+}
+// (GETUPFIX, enemies_frame.inc) the copy's own knock-down did not take: drawn like a standing copy until the next one
+static void erag_no_own(uint32_t hash) {
+    for (int k = 0; k < ERAG_IN; k++)
+        if (erag_in[k].actor && erag_in[k].hash == hash) {
+            erag_in[k].no_own = true;
+            for (int l = 0; l < 4; l++) erag_in[k].frame_held[l] = false;
+        }
 }
 
 // (DEATHTHROW, enemies.inc) the runner still sends this enemy's moving ragdoll: our copy keeps following its position

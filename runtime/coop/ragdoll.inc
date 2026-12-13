@@ -296,6 +296,109 @@ static void rag_pups_apply(Cpu *c, int i, const float d[12]) {
     }
 }
 
+// (HAIRNECK, 2026-12-12, user: after HEADFIX the exhausted Zelda's hair still "feels off... maybe her neck"; Gemini's
+// analysis of the bind logs) HEADFIX turns the whole hair puppet about its Head: the head lands (p99 2.6 deg) but the
+// neck and upper back swing off with it (StaminaOut: Neck 24-28 deg, Spine_1 31-38 deg, the root 50-73 cm), and the long
+// hair hangs from those. Instead the puppet keeps the body's actor matrix and its trunk-to-head bones get bone
+// modifier nodes (as the ragdoll copy does, rag_recv): each bone's transform relative to its skeleton parent is set to
+// the body's, Skl_Root relative to the model Root, then Spine_1, Spine_2, Neck, Head (Spine_2 matches 0 deg upright:
+// no rest offset). D is worked out from last frame's final pose with our last D taken out (no feedback), pushed one
+// frame ahead by its own change only with SAVAGEWIND_COOP_HAIRNECKLEAD=1 (dev; it fed back into a wobble).
+// Steps aside (identity) while the avatar ragdoll pose
+// drives the puppets; a bone more than 0.4 m / 75 deg off keeps identity. SAVAGEWIND_COOP_HAIRNECK=0: off (HEADFIX).
+#define HN_N 5
+static const char *const hn_bones[HN_N] = {"Skl_Root", "Spine_1", "Spine_2", "Neck", "Head"};
+static const char *const hn_parent[HN_N] = {"Root", "Skl_Root", "Spine_1", "Spine_2", "Neck"};
+static struct { uint64_t actor; uint32_t id; struct RagNode n[HN_N]; float dprev[HN_N][12]; bool have_prev[HN_N]; } hn;
+// (avatar.inc pup_drop) off the puppet before it is deleted (fix3: a test game crashed just after the avatar and its
+// puppets were dropped with these nodes still linked; not proven to be them, but nothing is left in a dying list)
+static void hairneck_unlink(Cpu *c, struct Pup *p) {
+    if (!hn.actor || hn.actor != p->actor) return;
+    for (int i = 0; i < HN_N; i++) {
+        if (hn.n[i].on && pup_alive(p)) rag_node_del(c, hn.n[i].node, hn.actor);
+        hn.n[i].on = false, hn.n[i].have_d = false, hn.have_prev[i] = false;
+    }
+}
+static bool hairneck(Cpu *c, struct Pup *p) {
+    static int on = -1, lead = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_HAIRNECK");
+    if (lead < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_HAIRNECKLEAD");
+        lead = e && *e ? atoi(e) : 0;  // (hn2/hn3: with 1 it rocked 0/19/0/38 deg every other frame in SheikPadLookWaist)
+        if (lead < 0 || lead > 2) lead = 0;
+    }
+    if (!on || !in_guest(avatar.actor) || !in_guest(p->actor)) return false;
+    if (hn.actor != p->actor || hn.id != p->id) {  // (a new puppet: the old nodes went with the old one)
+        for (int i = 0; i < HN_N; i++) bmod_release(&hn.n[i].node);
+        memset(&hn, 0, sizeof hn);
+        hn.actor = p->actor, hn.id = p->id;
+    }
+    static const float idm[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    bool aside = rag_active_pose();
+    float Wb[HN_N][12], Wp[HN_N][12], Pb[HN_N][12], Pp[HN_N][12];
+    int placed = 0;
+    for (int i = 0; i < HN_N; i++) {
+        struct RagNode *n = &hn.n[i];
+        if (n->failed) continue;
+        if (!n->on) {
+            if (!n->node && !(n->node = bmod_new_named(c, hn_bones[i]))) continue;
+            n->on = rag_node_add(c, p->actor, n->node), n->have_d = false, hn.have_prev[i] = false;
+            if (!n->on) { n->failed = true, bmod_release(&n->node); continue; }
+        }
+        float d[12];
+        memcpy(d, idm, sizeof d);
+        // (while aim.inc's own node bends the puppet's Spine_1 as it bends the body's, that bone is left to it: two
+        // feedback nodes on one bone. The hn1 wobble turned out to be the lead, not this.)
+        bool aimed = i == 1 && aim_pup[0].on && aim_pup[0].actor == p->actor;
+        if (aimed) hn.have_prev[i] = false;
+        bool ok = !aside && !aimed && bone_matrix(c, avatar.actor, hn_bones[i], Wb[i]) && bone_matrix(c, p->actor, hn_bones[i], Wp[i]) &&
+                  bone_matrix(c, avatar.actor, hn_parent[i], Pb[i]) && bone_matrix(c, p->actor, hn_parent[i], Pp[i]);
+        float pbi[12], ppi[12], tgt[12], t1[12], chain[12], dinv[12], cinv[12];
+        ok = ok && mtx_inv(Pb[i], pbi) && mtx_inv(Pp[i], ppi);
+        if (ok) {
+            mtx_mul(pbi, Wb[i], tgt);   // (the body's bone relative to its parent)
+            mtx_mul(ppi, Wp[i], t1);    // (the puppet's, with last frame's D in it)
+            if (n->have_d && mtx_inv(n->d, dinv)) mtx_mul(t1, dinv, chain);
+            else memcpy(chain, t1, sizeof chain);
+            ok = mtx_inv(chain, cinv);
+        }
+        if (ok) {
+            float dr[9], q[4];
+            mtx_mul(cinv, tgt, d);
+            r9_of(d, dr);
+            horse_orthonormal(dr);
+            q_from_r9(dr, q);
+            q_norm(q);
+            r9_from_q(q, dr);
+            float dd[12] = {dr[0], dr[1], dr[2], d[3], dr[3], dr[4], dr[5], d[7], dr[6], dr[7], dr[8], d[11]};
+            memcpy(d, dd, sizeof d);
+            if (lead && hn.have_prev[i]) {  // (a frame ahead: d = step * dprev; not on a jump over 20 deg)
+                float dpi[12], step[12], tmp[12];
+                if (mtx_inv(hn.dprev[i], dpi)) {
+                    mtx_mul(d, dpi, step);
+                    float sx = step[3], sy = step[7], sz = step[11];
+                    if (step[0] + step[5] + step[10] > 1 + 2 * 0.9397f && sx * sx + sy * sy + sz * sz < 0.05f * 0.05f)
+                        memcpy(hn.dprev[i], d, sizeof d), mtx_mul(step, d, tmp), memcpy(d, tmp, sizeof tmp);
+                    else memcpy(hn.dprev[i], d, sizeof d);
+                }
+            } else memcpy(hn.dprev[i], d, sizeof d);
+            hn.have_prev[i] = true;
+            bool fine = d[0] + d[5] + d[10] > 1.518f && d[3] * d[3] + d[7] * d[7] + d[11] * d[11] < 0.4f * 0.4f;
+            for (int k = 0; k < 12; k++) fine = fine && isfinite(d[k]);
+            if (!fine) memcpy(d, idm, sizeof d), hn.have_prev[i] = false;
+            else placed++;
+        } else hn.have_prev[i] = false;
+        memcpy((void *)(uintptr_t)(n->node + 0x68), d, sizeof d);
+        memcpy(n->d, d, sizeof d);
+        n->have_d = true;
+    }
+    static unsigned said;
+    if (said < 4 && p->frames > 20 + said * 600)
+        said++, LOG("[coop] hairneck: %s: %d of %d trunk-to-head bones placed on the body's%s\n", p->name, placed, HN_N,
+                    aside ? " (ragdoll pose: stepped aside)" : "");
+    return true;
+}
+
 static void rag_release_all(void) {  // (B7: nodes of a gone avatar / puppet go to the pool)
     for (int i = 0; i < COOP_POSE_BONES; i++) bmod_release(&rag.n[i].node);
     for (int s = 0; s < COOP_ARMOR_SLOTS; s++)

@@ -442,9 +442,82 @@ static bool hitspark_on(void) {
     if (on < 0) on = look_on("SAVAGEWIND_COOP_HITSPARK");
     return on;
 }
+// (PARTNERSND, 2026-12-12, GitHub #112: no hit sound when the partner hits an enemy) The "Hit_True" sound below never
+// played: the hit-effect emitter's sound set (SLink user ReactionHit, local/xlink_dump.py) has no such key. A real hit's
+// sound (FUN_71011f1ab4 -> FUN_71011f5fd8 -> FUN_71011f6b68 -> FUN_71011f71f4) is the key "EnemyHit" on ANOTHER
+// emitter: reaction manager +0xa8 (the sound part; +0xa0 is the effect part) -> its actor at +0x10, sound set
+// ReactionHit: EnemyHit -> EnemyDamage (by リアクションサブタイプ: EnemyHit_S / _Weak / _Silent = SE_Cmn_Damage3,
+// _Critical, _Boomerang; otherwise Damage_Cmn = SE_Cmn_Damage3). (The game first tries the hitter's own set,
+// info+0xa8, which the weapons' sets lack.) FUN_71011f6abc fires it with a handle and FUN_7101395688 places the sound
+// at the hit: event +0xbc..+0xc4 = position, +0x98 and +0x9a |= 0x100. We do the same at the sparks' spot.
+// RESULT (probe_partnersnd.sh, 2026-12-12, ON vs OFF runs): the partner's hit ALREADY sounds without this - the HITKIND
+// replay runs the game's own hit reaction, and the same three samples start ~40 ms after each partner hit with this
+// switch off. Our extra EnemyHit event lives only ~20 ms and starts no consistent sample (10 dev fires: nothing
+// repeatable), so it is OFF by default; SAVAGEWIND_COOP_HITSND=1 turns it on (research). Off: the old silent call.
+#define REACTION_SND_PART 0xa8
+static uint64_t hitsnd_mem;
+static bool hitsnd_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_COOP_HITSND") && atoi(getenv("SAVAGEWIND_COOP_HITSND")) == 1, LOG("[coop] hit sound (EnemyHit) for the partner's hits: %s\n", on ? "on" : "off");
+    return on;
+}
+// The reaction manager's sound emitter (the actor the game fires EnemyHit / PlayerHit / GuardJust on), or 0.
+static uint64_t reaction_snd_actor(void) {
+    uint64_t mgr = LD64(G_REACTION_MGR), part = in_guest(mgr) ? LD64(mgr + REACTION_SND_PART) : 0;
+    uint64_t act = in_guest(part) ? LD64(part + 0x10) : 0;
+    return in_guest(act) && xl_user(act, XL_SLINK) ? act : 0;
+}
+// Fire `key` on the reaction sound emitter, placed at `at`. True: a live sound event came back (the key exists and
+// the game made a sound for it).
+// (PARTNERSND3) With the caller's handle h (0x20 bytes: a loop it stops later), or 0 (a one-shot).
+static bool reaction_sound_h(Cpu *c, const char *key, const float at[3], uint64_t h) {
+    uint64_t act = reaction_snd_actor();
+    if (!act) return false;
+    if (!hitsnd_mem) hitsnd_mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
+    if (!h) h = hitsnd_mem;
+    if (!h) return false;
+    memset((void *)(uintptr_t)h, 0, 0x20);
+    if (!xl_event_h(c, act, key, XL_EV_SLINK, h) || !slink_live_sound(h)) return false;
+    uint64_t ev = LD64(h + 0x10);
+    memcpy((void *)(uintptr_t)(ev + 0xbc), at, 12);
+    ST16(ev + 0x98, LD16(ev + 0x98) | 0x100);
+    ST16(ev + 0x9a, LD16(ev + 0x9a) | 0x100);
+    snd_watch_add(key, h);
+    return true;
+}
+static bool reaction_sound(Cpu *c, const char *key, const float at[3]) { return reaction_sound_h(c, key, at, 0); }
+// (PARTNERSND3) Moves a live reaction sound (a loop) to `at`.
+static void reaction_sound_move(uint64_t h, const float at[3]) {
+    if (!h || !slink_live_sound(h)) return;
+    memcpy((void *)(uintptr_t)(LD64(h + 0x10) + 0xbc), at, 12);
+}
+// Where a partner's hit lands on `enemy`: its body (physics centre, else 1 m over its feet), 0.4 m toward the hitter.
+static void hit_spot(uint64_t enemy, const float from[3], float at[3]) {
+    const float *em = (const float *)(uintptr_t)(enemy + ACTOR_MTX);
+    at[0] = em[3], at[1] = em[7] + 1.0f, at[2] = em[11];
+    uint64_t body = enemy_body(enemy);
+    if (body) {
+        float b[3] = {LDF32(body + 0x1a0), LDF32(body + 0x1a4), LDF32(body + 0x1a8)};
+        if (isfinite(b[0] + b[1] + b[2]) && fabsf(b[0] - em[3]) < 4 && fabsf(b[2] - em[11]) < 4 && fabsf(b[1] - em[7]) < 5)
+            memcpy(at, b, 12);
+    }
+    if (from) {
+        float dx = from[0] - at[0], dz = from[2] - at[2], d = sqrtf(dx * dx + dz * dz);
+        if (d > 0.5f && d < 30) at[0] += dx / d * 0.4f, at[2] += dz / d * 0.4f;
+    }
+}
 static bool hit_spark_fx(Cpu *c, uint64_t enemy, const float from[3]) {
-    static unsigned said;
-    if (!hitspark_on() || !in_guest(enemy) || memcmp((const void *)(uintptr_t)S_HIT_TRUE, "Hit_True", 9)) return false;
+    static unsigned said, said_snd;
+    if (!in_guest(enemy)) return false;
+    float at[3];
+    hit_spot(enemy, from, at);
+    if (hitsnd_on()) {
+        bool snd = reaction_sound(c, "EnemyHit", at);
+        if (said_snd++ < 40)
+            LOG("[coop] hit sound: EnemyHit at %.2f %.2f %.2f -> %s at %.3f s\n", at[0], at[1], at[2],
+                snd ? "live sound" : "no sound (no emitter / key)", plat_now_ns() / 1e9);
+    }
+    if (!hitspark_on() || memcmp((const void *)(uintptr_t)S_HIT_TRUE, "Hit_True", 9)) return false;
     uint64_t mgr = LD64(G_REACTION_MGR), part = in_guest(mgr) ? LD64(mgr + 0xa0) : 0;
     uint64_t act = in_guest(part) ? LD64(part + 0x38) : 0;
     if (!in_guest(act) || !fx_user(act)) {
@@ -461,26 +534,15 @@ static bool hit_spark_fx(Cpu *c, uint64_t enemy, const float from[3]) {
         if (said++ < 5) LOG("[coop] hit spark: Hit_True was not emitted\n");
         return false;
     }
-    const float *em = (const float *)(uintptr_t)(enemy + ACTOR_MTX);
-    float at[3] = {em[3], em[7] + 1.0f, em[11]};
-    uint64_t body = enemy_body(enemy);
-    if (body) {
-        float b[3] = {LDF32(body + 0x1a0), LDF32(body + 0x1a4), LDF32(body + 0x1a8)};
-        if (isfinite(b[0] + b[1] + b[2]) && fabsf(b[0] - em[3]) < 4 && fabsf(b[2] - em[11]) < 4 && fabsf(b[1] - em[7]) < 5)
-            memcpy(at, b, 12);
-    }
-    if (from) {
-        float dx = from[0] - at[0], dz = from[2] - at[2], d = sqrtf(dx * dx + dz * dz);
-        if (d > 0.5f && d < 30) at[0] += dx / d * 0.4f, at[2] += dz / d * 0.4f;
-    }
     float m[12] = {1, 0, 0, at[0], 0, 1, 0, at[1], 0, 0, 1, at[2]};
     memcpy((void *)(uintptr_t)(ev + 0xc0), m, 48);
     float sc = 1.0f;
     memcpy((void *)(uintptr_t)(ev + 0xb4), &sc, 4), memcpy((void *)(uintptr_t)(ev + 0xb8), &sc, 4);
     memcpy((void *)(uintptr_t)(ev + 0xbc), &sc, 4);
     ST32(ev + 0x180, LD32(ev + 0x180) | 8);
-    bool snd = xl_event(c, act, "Hit_True", XL_EV_SLINK);
-    if (said++ < 40) LOG("[coop] hit spark: Hit_True at %.2f %.2f %.2f (sound %s)\n", at[0], at[1], at[2], snd ? "sent" : "no set");
+    // (the old sound call, kept with HITSND=0: ReactionHit has no "Hit_True" key, so it never made a sound)
+    if (!hitsnd_on()) xl_event(c, act, "Hit_True", XL_EV_SLINK);
+    if (said++ < 40) LOG("[coop] hit spark: Hit_True at %.2f %.2f %.2f\n", at[0], at[1], at[2]);
     return true;
 }
 
@@ -994,6 +1056,34 @@ static int carried_bomb_kind(const CoopState *rs) {
 static struct { struct Pup p; uint64_t made_ns; int kick; } booms[BOOM_MAX];
 #define BOOM_KICK_FRAMES 6
 #define BOOM_GIVE_UP_NS 2000000000ull
+// (PARTNERSND3, 2026-12-13, GitHub #112) The partner's remote bombs were silent: the bomb's sounds are its own set
+// (RemoteBomb: always-on triggers "Appear" = Bomb_appear01 and the "RemoteBomb_hold" hum while the bomb exists; Cancel)
+// and the copies are puppets without one. A model-less helper Dm_CoopBombSnd (overlay: that set only) exists for each
+// bomb of the partner's: made when the bomb comes out (so its appear sound and hum start then), kept over the avatar's
+// head while the bomb is held (the copy itself waits parked BOMB_PARK_DROP under the avatar: the helper, not the copy,
+// carries the sound, so nothing hums down there), then on the thrown copy, and deleted with it (the blast or the
+// bomb put away), which ends the hum. The blast itself sounds from Dm_CoopBoom. SAVAGEWIND_COOP_BOMBSND=0: off.
+static struct Pup bomb_snd_pup[COOP_BOMBS];
+static void bombsnd_frame(Cpu *c, const CoopState *rs, uint64_t now) {
+    static int on = -1;
+    if (on < 0) on = snd_on() && look_on("SAVAGEWIND_COOP_BOMBSND") && pack_exists("Dm_CoopBombSnd"),
+                LOG("[coop] snd: the partner's bomb sounds: %s\n", on ? "on" : "off (switched off, or no Dm_CoopBombSnd in the overlay)");
+    static unsigned said;
+    for (int i = 0; i < COOP_BOMBS; i++) {
+        struct BombPup *bp = &bomb_pup[i];
+        bool want = on && bp->p.actor && pup_alive(&bp->p) && (bp->parked || bp->placed);
+        bool had = bomb_snd_pup[i].actor != 0;
+        if (!pup_need(c, &bomb_snd_pup[i], want ? "Dm_CoopBombSnd" : "")) {
+            if (had && (said++ < 40 || coop_look_log())) LOG("[coop] snd: partner's bomb %d sound helper gone at %.3f s\n", i, now / 1e9);
+            continue;
+        }
+        float at[3];
+        if (bp->parked) at[0] = rs->pos[0], at[1] = rs->pos[1] + 2.0f, at[2] = rs->pos[2];  // (held overhead)
+        else memcpy(at, bp->shown, 12);
+        if (!had && (said++ < 40 || coop_look_log())) LOG("[coop] snd: partner's bomb %d sound helper made (%s) at %.3f s\n", i, bp->parked ? "held" : "thrown", now / 1e9);
+        snd_helper_place(&bomb_snd_pup[i], at);
+    }
+}
 static void pvp_bomb_view(Cpu *c, const CoopState *rs, bool have, uint64_t now) {
     CoopBomb rb[COOP_BOMBS];
     double age = 99;
@@ -1077,6 +1167,7 @@ static void pvp_bomb_view(Cpu *c, const CoopState *rs, bool have, uint64_t now) 
         memcpy((void *)(uintptr_t)(bp->p.actor + ACTOR_MTX), m, sizeof m);
         memcpy((void *)(uintptr_t)(bp->p.actor + ACTOR_MTX2), m, sizeof m);
     }
+    bombsnd_frame(c, rs, now);
     // Blasts shown: the barrel is set off by a strong hit for its first frames (its own AI then explodes and deletes it);
     // one still there after BOOM_GIVE_UP_NS did not go off: deleted (so no barrel is left standing).
     for (int i = 0; i < BOOM_MAX; i++) {
@@ -1121,7 +1212,7 @@ static void pvp_boom(Cpu *c, const float pos[3], uint64_t now) {
     booms[k].p.actor = a, booms[k].p.unit = LD64(a + PROC_UNIT), booms[k].p.id = LD32(a + PROC_ID);
     snprintf(booms[k].p.name, sizeof booms[k].p.name, "Dm_CoopBoom");
     booms[k].made_ns = now, booms[k].kick = BOOM_KICK_FRAMES;
-    LOG("[coop] bombs: blast shown at %.1f %.1f %.1f (%llx)\n", at[0], at[1], at[2], (unsigned long long)a);
+    LOG("[coop] bombs: blast shown at %.1f %.1f %.1f (%llx) at %.3f s\n", at[0], at[1], at[2], (unsigned long long)a, now / 1e9);
 }
 
 static void drops_throw_ev(Cpu *c, const CoopAreaFx *e);  // (drops.inc: their thrown weapon hit us)

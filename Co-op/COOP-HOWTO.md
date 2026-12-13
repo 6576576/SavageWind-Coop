@@ -4,8 +4,8 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.2 in one line:** with Shared progression one player can start a tower alone, and upgrades, orbs and enemy life no longer
-go wrong after a death. It can play with 0.6.0 and 0.6.1 (same protocol), but everyone should update to get the fixes.
+**0.6.3 in one line:** more of your partner's sounds and sword trails, enemies knocked down on both screens, and fixes
+from FairoxSama's bug pack. Everyone needs 0.6.3 (co-op protocol 126): it doesn't play with 0.6.2 or older.
 
 ## Quick start
 
@@ -14,8 +14,8 @@ the game must start and play normally first). **Co-op 0.6.x needs Savage Wind 0.
 older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version; 0.6.x uses protocol
-   125 and does not play with 0.5.8.2 or older).
+1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version; 0.6.3 uses protocol
+   126 and does not play with 0.6.2 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from

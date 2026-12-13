@@ -654,6 +654,22 @@ static int events_main(void) {
         b=w; b.name[9]='/'; assert(!coop_enemy_weapon_ok(&b));
         b=w; b.name[20]='x'; assert(!coop_enemy_weapon_ok(&b));
         b=w; memset(b.name+7, 'a', 25); assert(!coop_enemy_weapon_ok(&b)); }
+      { CoopEnemyWeaponRest r={0}, b;  // (126, EWLOOSE)
+        r.hash=4211944259u; strcpy(r.name, "Weapon_Sword_004"); r.pos[0]=-740.58f; r.pos[1]=201.03f; r.pos[2]=1858.84f; r.rot[3]=1;
+        assert(COOP_VERSION>=126 && sizeof r==68 && sizeof r<=COOP_EVENT_DATA && COOP_EV_ENEMY_WEAPON_REST==55 && coop_enemy_weapon_rest_ok(&r));
+        b=r; b.held=1; assert(!coop_enemy_weapon_rest_ok(&b));  // (held: pos/rot must be 0)
+        memset(b.pos, 0, sizeof b.pos); memset(b.rot, 0, sizeof b.rot); assert(coop_enemy_weapon_rest_ok(&b));
+        b.held=2; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.hash=0; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.slot=1; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.pad[0]=1; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; memset(b.name, 0, sizeof b.name); assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.name[9]='/'; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.name[25]='x'; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.pos[1]=NAN; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.pos[2]=2e5f; assert(!coop_enemy_weapon_rest_ok(&b));
+        b=r; b.rot[3]=0; assert(!coop_enemy_weapon_rest_ok(&b));  // (not a unit quaternion)
+        b=r; b.rot[0]=INFINITY; assert(!coop_enemy_weapon_rest_ok(&b)); }
     { CoopHostSave h={COOP_HOSTSAVE_MANUAL,{0},12345u}, b;  // (118, HOSTSAVE)
         assert(sizeof h==8 && sizeof h<=COOP_EVENT_DATA && COOP_EV_HOSTSAVE==48 && coop_hostsave_ok(&h));
         b=h; b.kind=COOP_HOSTSAVE_AUTO; assert(coop_hostsave_ok(&b));
@@ -858,6 +874,16 @@ static int events_main(void) {
     ep.seq=7; ep.e[0].flags |= COOP_ENEMY_BURNING;
     sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(100);
     assert(!coop_net_remote_enemy_elem(12345));
+    // (HITKIND) a hit's kind and power come through with their flag (kind 22, power 8: a knock-down hit)
+    ep.seq=10; ep.e[0].flags = COOP_ENEMY_LOADED | COOP_ENEMY_HITKIND | (22u << COOP_ENEMY_HIT_KIND_SHIFT) |
+                              (8u << COOP_ENEMY_HIT_POW_SHIFT);
+    sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(100);
+    assert(coop_net_remote_enemy_flags(12345,&elem_flags,&elem_age) && (elem_flags & COOP_ENEMY_HITKIND) &&
+           ((elem_flags & COOP_ENEMY_HIT_KIND_MASK) >> COOP_ENEMY_HIT_KIND_SHIFT) == 22 &&
+           ((elem_flags & COOP_ENEMY_HIT_POW_MASK) >> COOP_ENEMY_HIT_POW_SHIFT) == 8);
+    ep.seq=11; ep.e[0].flags = COOP_ENEMY_LOADED | (1u << 31);
+    sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(100);
+    assert(coop_net_remote_enemy_flags(12345,&elem_flags,&elem_age) && elem_flags==COOP_ENEMY_LOADED);  // (no kind without its flag)
     // (protocol 55) enemy look-at flags kept, unknown bits dropped
     { ep.seq=6; ep.count=1;
       ep.e[0]=(CoopEnemyDamage){12346,0,COOP_ENEMY_LOADED|COOP_ENEMY_POS|COOP_ENEMY_LOOK|COOP_ENEMY_LOOK_PARTNER|COOP_ENEMY_MTXPOS|256u};

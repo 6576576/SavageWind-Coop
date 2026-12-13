@@ -38,7 +38,13 @@
 //     around Link). The game clock (hour) still stops during the event.
 //   - The panel closes on A or B (B tested); a hit closes it with B like a menu (lw_close_arm(0)).
 // SAVAGEWIND_COOP_LWITEM=0: the panel freezes the world, as before.
+// (LWCHEST, 2026-12-11, GitHub #113 FairoxSama: "enemies freeze when you open a chest") Opening a chest is the
+// event Demo000_0 (entries Demo000_0, Open), whose EventInfo also lacks is_pause_non_demo_member: the same bit is
+// cleared so the world keeps running. A hit follows the host's "Hits in menus" as for the panel: kept and given
+// once the scene is over (off: the game drops hits while Link is in the scene). SAVAGEWIND_COOP_LWCHEST=0: off.
+// NOT tested in a game yet (written 2026-12-11 while games could not run).
 #define LW_ITEM_FLOW "Demo002_0"
+#define LW_CHEST_FLOW "Demo000_0"
 #define LW_EV_PAUSE_OTHERS (1ull << 24)  // (event +0x340: is_pause_non_demo_member)
 // The running event object of the flow `flow` (0: none): the event manager's context +0x1d2b8 (+0x68 flow name, +0x1e8
 // stack of indices, depth +0x1f0, +0x10 / +8 event array / count; as in evt member add 0x70011169dc), name at +0x18.
@@ -54,43 +60,53 @@ static uint64_t lw_event_obj(const char *flow) {
     return ev;
 }
 static bool liveworld_on(void);
-static struct { uint64_t ev; uint64_t opened_ns; int32_t life; } lw_ig;
+static struct { uint64_t ev; uint64_t opened_ns; int32_t life; bool chest; } lw_ig;
+// (dev, SAVAGEWIND_COOP_LWPAUSELOG=1: the nearest enemy's place every second, in or out of a chest opening / item panel,
+// with LWCHEST on or off, to see whether it moves)
+static void lw_enemy_dbg(Cpu *c) {
+    static int pl_c = -1;
+    static unsigned n;
+    if (pl_c < 0) pl_c = getenv("SAVAGEWIND_COOP_LWPAUSELOG") && atoi(getenv("SAVAGEWIND_COOP_LWPAUSELOG")) != 0;
+    if (!pl_c || !local_in_world() || (n++ % 60) != 0) return;
+    const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
+    float best = 1e9f, bp[3] = {0, 0, 0}, p[3];
+    uint64_t ba = 0;
+    for (int i = 0; i < enemy_count; i++) {
+        uint64_t a = enemies[i].actor;
+        if (!a || !in_guest(a)) continue;
+        float d = actor_dist(a, me, p);
+        if (d < best) best = d, memcpy(bp, p, sizeof bp), ba = a;
+    }
+    // (its animation clock too: it runs while the enemy just stands, and stops when the world is paused)
+    uint64_t rec = ba ? as_layer_rec(ba, 0, 0) : 0, tm = rec ? as_layer_time(c, rec) : 0;
+    const char *ev = lw_event_obj(LW_CHEST_FLOW) ? "chest" : lw_event_obj(LW_ITEM_FLOW) ? "panel" : "none";
+    LOG("[coop] liveworld: enemy dbg (%s): nearest enemy %.1f m at %.2f %.2f %.2f AS %s f %.1f\n", ev, best, bp[0], bp[1], bp[2],
+        rec ? as_layer_name(rec) : "-", tm ? LDF32(tm + 4) : -1.0f);
+}
 // Once a frame: true while the item panel's event runs with the world kept running.
 static bool lw_itemget_frame(uint32_t act) {
-    static int item_c = -1;
+    static int item_c = -1, chest_c = -1;
     uint64_t ev = 0;
-    if (!act && liveworld_on() && coop_net_on() && local_in_world() && env_on("SAVAGEWIND_COOP_LWITEM", &item_c))
-        ev = lw_event_obj(LW_ITEM_FLOW);
+    bool chest = false, base = !act && liveworld_on() && coop_net_on() && local_in_world();
+    if (base && env_on("SAVAGEWIND_COOP_LWITEM", &item_c)) ev = lw_event_obj(LW_ITEM_FLOW);
+    if (!ev && base && env_on("SAVAGEWIND_COOP_LWCHEST", &chest_c)) chest = (ev = lw_event_obj(LW_CHEST_FLOW)) != 0;
     if (!ev) {
-        if (lw_ig.ev) LOG("[coop] liveworld: new-item panel closed after %.1f s\n", (plat_now_ns() - lw_ig.opened_ns) / 1e9);
+        if (lw_ig.ev) LOG("[coop] liveworld: %s closed after %.1f s\n", lw_ig.chest ? "chest opening" : "new-item panel",
+                          (plat_now_ns() - lw_ig.opened_ns) / 1e9);
         lw_ig.ev = 0;
         return false;
     }
     uint64_t fl = LD64(ev + 0x340);
     if (fl & LW_EV_PAUSE_OTHERS) ST64(ev + 0x340, fl & ~LW_EV_PAUSE_OTHERS);
     if (lw_ig.ev != ev) {
-        lw_ig.ev = ev, lw_ig.opened_ns = plat_now_ns(), lw_ig.life = -1;
-        LOG("[coop] liveworld: new-item panel (event %s, flags %llx): the world keeps running\n", LW_ITEM_FLOW,
-            (unsigned long long)fl);
-    }
-    static int pl_c = -1;  // (dev, SAVAGEWIND_COOP_LWPAUSELOG=1: the nearest enemy's place every second, to see it move)
-    static unsigned n;
-    if (pl_c < 0) pl_c = getenv("SAVAGEWIND_COOP_LWPAUSELOG") && atoi(getenv("SAVAGEWIND_COOP_LWPAUSELOG")) != 0;
-    if (pl_c && (n++ % 60) == 0) {
-        const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
-        float best = 1e9f, bp[3] = {0, 0, 0}, p[3];
-        for (int i = 0; i < enemy_count; i++) {
-            uint64_t a = enemies[i].actor;
-            if (!a || !in_guest(a)) continue;
-            float d = actor_dist(a, me, p);
-            if (d < best) best = d, memcpy(bp, p, sizeof bp);
-        }
-        LOG("[coop] liveworld: item panel dbg: nearest enemy %.1f m at %.2f %.2f %.2f\n", best, bp[0], bp[1], bp[2]);
+        lw_ig.ev = ev, lw_ig.opened_ns = plat_now_ns(), lw_ig.life = -1, lw_ig.chest = chest;
+        LOG("[coop] liveworld: %s (event %s, flags %llx): the world keeps running\n", chest ? "chest opening" : "new-item panel",
+            chest ? LW_CHEST_FLOW : LW_ITEM_FLOW, (unsigned long long)fl);
     }
     return true;
 }
 static const char *lw_what(uint32_t act) {
-    return act & 0x02u ? "menu" : act & 0x04u ? "weapon wheel" : !act && lw_ig.ev ? "new-item panel" : "menu";
+    return act & 0x02u ? "menu" : act & 0x04u ? "weapon wheel" : !act && lw_ig.ev ? lw_ig.chest ? "chest opening" : "new-item panel" : "menu";
 }
 #define LW_LINK_LIFE 0x848  // (Link's hearts in quarters, on the player actor)
 
@@ -522,6 +538,7 @@ static void liveworld_frame(Cpu *c) {
             last_act = act, last_req = req;
         }
     }
+    lw_enemy_dbg(c);
     bool ig = lw_itemget_frame(act);  // (ITEMGET: the new-item panel's event, no pause bits)
     lw_hit_frame(c, act | (ig ? 0x80000000u : 0u));
     if (lw_restore_left > 0 && --lw_restore_left == 0 && !lw.live) lw_bg_restore();

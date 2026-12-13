@@ -246,6 +246,7 @@ static void sharedinv_dish_ev(const uint8_t *data, int len, int origin);  // (10
 static void gone_event(Cpu *c, const uint8_t *data, int len);    // (COOP_EV_GONE 46: gone.inc)
 static void gone_quiet(const char *flag);  // (gone.inc: a flag set here for the partner is not sent back)
 static void enemyweapon_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON 47: enemyweapon.inc)
+static void ewloose_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON_REST 55: enemyweapon.inc)
 static void hostsave_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_HOSTSAVE 48: hostsave.inc)
 static bool downed_active(void);
 static bool downed_is_alive(void);
@@ -253,6 +254,7 @@ static int respawn_mode(void);
 static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
 static void sinv_loc_peer(const char *flag);  // (SHARELOC: sharedinv.inc)
 static bool sinv_travel_peer(const char *flag, const float pos[3], const float me[3]);  // (FARTRAVEL: sharedinv.inc)
+static bool ownplayed_hold(const char *flag);  // (OWNPLAYED: below)
 static bool chest_is_ours_now(uint64_t a, uint32_t hid);  // (CHESTMINE, below)
 static bool shared_inv_on(void);
 static bool sharedinv_handles_name(const char *name);
@@ -729,8 +731,13 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             peer_world_taken = false;
             return;
         }
+        if (!w.hashid && ownplayed_hold(w.flag)) {  // (OWNPLAYED: the partner's played flag of a scene each plays)
+            peer_world_taken = false;
+            return;
+        }
         // (SHARELOC, sharedinv.inc) a shrine / tower the partner found: its map marker (an s32 counter, not a bool)
-        if (!strncmp(w.flag, "Location_Dungeon", 16) || !strncmp(w.flag, "Location_MapTower", 17)) {
+        if (!strncmp(w.flag, "Location_Dungeon", 16) || !strncmp(w.flag, "Location_MapTower", 17) ||
+            !strncmp(w.flag, "Location_Remains", 16)) {
             peer_world_taken = false;
             sinv_loc_peer(w.flag);
             return;
@@ -1118,6 +1125,10 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_ENEMY_WEAPON) {
         enemyweapon_event(data, len);
+        return;
+    }
+    if (type == COOP_EV_ENEMY_WEAPON_REST) {  // (EWLOOSE, #111 bug 4)
+        ewloose_event(data, len);
         return;
     }
     if (type == COOP_EV_HOSTSAVE) {
@@ -2030,6 +2041,57 @@ static void shrine_ride_try(Cpu *c, const CoopShrineRide *r, bool late) {
     }
 }
 
+// (OWNPLAYED, 2026-12-11, GitHub #111 "Extra", FairoxSama split screen: the player who had the pause menu open never
+// got the map tutorial with Zelda's voice) Demo318_0 is each player's own scene (story_own), started by the game's
+// SignalFlowchart, but its IsPlayed_Demo318_0 is in the far-shared quest flags (the old man's talks read it). The
+// partner's arrived first (log: "IsPlayed_Demo318_0 (237 m away): flag set"), so our game took it as played. Now a
+// partner's IsPlayed_<flow> of a scene that is each player's own is held: our own scene plays when we are free; if it
+// has not after OWNPLAYED_WAIT_NS of free play (in the world, no menu, no event), the flag is set as before.
+// SAVAGEWIND_COOP_OWNPLAYED=0: set at once, as before. NOT tested in a game (written while games could not run).
+static bool story_own(const char *flow);
+#define OWNPLAYED_MAX 8
+#define OWNPLAYED_WAIT_NS 90000000000ull
+static struct { char flag[40]; uint64_t free_ns, last_ns; } ownplayed[OWNPLAYED_MAX];
+static bool ownplayed_hold(const char *flag) {
+    static int on = -1;
+    if (strncmp(flag, "IsPlayed_Demo", 13) || !env_on("SAVAGEWIND_COOP_OWNPLAYED", &on) || !story_own(flag + 9)) return false;
+    if (gdt_get_bool(flag) != 0) return false;  // (ours already, or not a flag here: the normal path)
+    int free_i = -1;
+    for (int i = 0; i < OWNPLAYED_MAX; i++) {
+        if (!strcmp(ownplayed[i].flag, flag)) return true;  // (held already)
+        if (!ownplayed[i].flag[0] && free_i < 0) free_i = i;
+    }
+    if (free_i < 0) return false;
+    snprintf(ownplayed[free_i].flag, sizeof ownplayed[free_i].flag, "%s", flag);
+    ownplayed[free_i].free_ns = ownplayed[free_i].last_ns = 0;
+    LOG("[coop] share from the other player: %s held: that scene is each player's own, ours plays when we are free\n",
+        flag);
+    return true;
+}
+static void ownplayed_frame(Cpu *c, uint64_t now) {
+    bool free_now = local_in_world() && !local_paused() && !framepace_in_event();
+    for (int i = 0; i < OWNPLAYED_MAX; i++) {
+        if (!ownplayed[i].flag[0]) continue;
+        const char *flag = ownplayed[i].flag;
+        if (gdt_get_bool(flag) == 1) {
+            LOG("[coop] share from the other player: %s: our own scene played\n", flag);
+            ownplayed[i].flag[0] = 0;
+            continue;
+        }
+        if (!free_now) { ownplayed[i].last_ns = 0; continue; }
+        if (ownplayed[i].last_ns) ownplayed[i].free_ns += now - ownplayed[i].last_ns;
+        ownplayed[i].last_ns = now;
+        if (ownplayed[i].free_ns < OWNPLAYED_WAIT_NS) continue;
+        bool ok = gdt_set_bool(c, flag, true);
+        session_flag_record(flag, 0, 0);
+        applied[applied_next].crc = crc_of(flag), applied[applied_next].at_ns = now;
+        applied_next = (applied_next + 1) % 64;
+        LOG("[coop] share from the other player: %s: our scene did not start in %.0f s of free play: flag set%s\n", flag,
+            OWNPLAYED_WAIT_NS / 1e9, ok ? "" : " (refused)");
+        ownplayed[i].flag[0] = 0;
+    }
+}
+
 static void tower_late_frame(Cpu *c) {
     if (!tower_late || !local_in_world()) return;
     for (int t = 1; t <= 15; t++) {
@@ -2048,6 +2110,7 @@ static void tower_late_frame(Cpu *c) {
 static void gate_frame(Cpu *c, uint64_t now) {
     static uint64_t said_ns;
     tower_late_frame(c);
+    ownplayed_frame(c, now);
     if (!gate_on()) return;
     CoopState rs = {0};
     double rage = 99;

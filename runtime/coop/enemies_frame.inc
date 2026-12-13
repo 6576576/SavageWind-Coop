@@ -108,6 +108,9 @@ static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
     // (58, host only, never on the wire) our copy of a guest's run-time enemy: whose it is; who runs it (below)
     int native_pid = e->spawned && !e->native ? coop_net_id_origin(e->hash) : -1;
     if (coop_net_is_host() && native_pid > 0) o->flags |= COOP_ENEMY_COPY | ((uint32_t)native_pid << COOP_ENEMY_OWNER_SHIFT);
+    if (e->hk_send_ns && plat_now_ns() - e->hk_send_ns < 600000000ull)  // (HITKIND)
+        o->flags |= COOP_ENEMY_HITKIND | ((uint32_t)e->hk_kind << COOP_ENEMY_HIT_KIND_SHIFT) |
+                    ((uint32_t)e->hk_pow << COOP_ENEMY_HIT_POW_SHIFT);
     if (!e->actor) return;
     o->flags |= COOP_ENEMY_LOADED;
     o->flags |= e->elem_send;
@@ -990,6 +993,19 @@ static void enemies_frame(Cpu *c) {
             if (pvp_attack_anim(look_sent.anim) || look_sent.anim == COOP_ANIM_BOW_SHOOT ||
                 look_sent.anim_upper == COOP_ANIM_UPPER_BOW_SHOOT || look_sent.anim_upper == COOP_ANIM_UPPER_THROW)
                 our_attack_ns = now;
+            // (HITKIND) a hit our own player's attack leaves in the receiver of a copy the other game runs (it is
+            // there for the one frame the game takes it): kept, sent with the damage it adds (enemy_entry)
+            // (dev: SAVAGEWIND_COOP_HITKIND_ANY=1: also without an attack of ours, for a probe's injected hit)
+            static int hk_any = -1;
+            if (hk_any < 0) hk_any = getenv("SAVAGEWIND_COOP_HITKIND_ANY") && !strcmp(getenv("SAVAGEWIND_COOP_HITKIND_ANY"), "1");
+            if (!e->mine && (hk_any || (our_attack_ns && now - our_attack_ns < 1500000000ull)) && hitkind_on()) {
+                uint64_t hrcv = LD64(e->actor + ENEMY_RECEIVER);
+                if (in_guest(hrcv) && (int32_t)LD32(hrcv + 0x44) > 0 && LD32(hrcv + 0x54) < 32) {
+                    uint32_t pw = LD32(hrcv + 0x7c);
+                    e->hk_kind = (uint8_t)LD32(hrcv + 0x54), e->hk_pow = (uint8_t)(pw > 31 ? 31 : pw);
+                    e->hk_seen_ns = now;
+                }
+            }
             if (life < e->last && !e->mine && e->following && !stal_keep &&
                 (now - our_attack_ns > 1500000000ull || !our_attack_ns) &&
                 ((e->elem_native | e->elem_remote) & COOP_ENEMY_BURNING || fire_burning(fire_chem(c, e->actor))) &&
@@ -1061,6 +1077,11 @@ static void enemies_frame(Cpu *c) {
                 if (e->following) e->react_ns = now;  // (HITREACT, enemy_follow: the owner's reaction starts again)
                 LOG("[coop] enemy %s %u hit here: life %d -> %d (own damage %u)\n", e->name, e->hash, e->last, life,
                     e->own);
+                if (e->hk_seen_ns && now - e->hk_seen_ns < 150000000ull && hitkind_on()) {
+                    e->hk_send_ns = now;
+                    LOG("[coop] enemy %s %u: our hit was kind %u power %u: sent (HITKIND)\n", e->name, e->hash,
+                        e->hk_kind, e->hk_pow);
+                }
                 if (life <= 0) e->erag_killed_ns = now;  // (ENEMYRAG: its real throw is here)
                 // (KILLPASS, GitHub #95: our hit killed our copy, life 2 -> 0, but the totals left the owner's at 1:
                 // dead here, alive and fighting there) A hit that kills our copy kills the enemy: our total grows by
@@ -1407,6 +1428,14 @@ static void enemies_frame(Cpu *c) {
             // a 1-damage knock; that hit is not sent), the game knocks it down here, it gets up on its own and follows
             // again. Not Stal bodies / heads (STALAPART), not animals. SAVAGEWIND_COOP_DOWNCOPY=0: off.
             static int downcopy_c = -1;
+            // (DOWNCOPYLATE, 2026-12-12, user's 7:45 clip "pops upright while getting up") probe_fix95 logs: every jerky
+            // get-up was a copy that never saw the runner's short BlownOff (packets jumped from QuickSearch to DownWait):
+            // it only played the names it was sent, no knock-down of its own, and during DownRecover a pose job turned
+            // it 100-150 deg off the runner's facing. The copies that did their own knock-down got up smoothly. So the
+            // same knock-down also when the runner already lies in DownWait and ours is not down by itself (its AS is
+            // only the one it was sent, or not a Down one). SAVAGEWIND_COOP_DOWNCOPYLATE=0: off.
+            #define downcopy_late(their, mine) (downcopylate_on() && !strncmp((their), "DownWait", 8) && \
+                (!strncmp((mine), "DownWait", 8) || !(!strncmp((mine), "BlownOff", 8) || !strncmp((mine), "Down", 4))))
             bool downer = !stal_body && !stal_body_name(e->name) && !stal_head_name(e->name) && !e->animal;
             if (e->down_copy && e->apart_ns && (e->mine || !downer)) {
                 e->apart_ns = 0, e->apart_pending = false, e->apart_took = false, e->down_copy = false;
@@ -1420,6 +1449,20 @@ static void enemies_frame(Cpu *c) {
                               dage < ENEMY_FOLLOW_MAX_AGE;
                 player_as_name(c, e->actor, dlas, sizeof dlas);
                 bool own_down = !strncmp(dlas, "BlownOff", 8) || !strncmp(dlas, "Down", 4);
+                // (UPLOG, dev 2026-12-12: user video 17-20-01 1:03, the copy stood arms out ~1 s after getting up while the
+                // runner's picked its club up) for 3 s after a copied knock-down: its AS and AS layer frames, every frame
+                if (e->down_end_ns && now - e->down_end_ns < 3000000000ull) {
+                    char fr[160];
+                    int n = 0;
+                    for (int l = 0; l < 4; l++) {
+                        uint64_t rec = as_layer_rec(e->actor, 0, l), tm = rec ? as_layer_time(c, rec) : 0;
+                        float f = 0;
+                        if (tm) memcpy(&f, (const void *)(uintptr_t)(tm + 4), 4);
+                        n += snprintf(fr + n, sizeof fr - n, " L%d %s%.1f", l, tm ? "" : "-", tm ? f : 0.0f);
+                    }
+                    LOG("[coop] uplog %s %u +%.2f s AS %s theirs %s%s\n", e->name, e->hash, (now - e->down_end_ns) / 1e9, dlas,
+                        dfresh ? das : "-", fr);
+                }
                 if (e->down_copy && e->apart_ns) {
                     double t = (double)(now - e->apart_ns) / 1e9;
                     if (e->apart_pending && enemy_inject_down(e)) {
@@ -1432,7 +1475,7 @@ static void enemies_frame(Cpu *c) {
                         end = "its life is 0 here";
                     else if (e->apart_pending && t > 1.0)
                         end = "no damage receiver for the hit";
-                    else if (!e->apart_took && t > 1.5)
+                    else if (!e->apart_took && t > (getupfix_on() ? 0.45 : 1.5))
                         end = "the hit did not knock it down";
                     else if (t > 12.0)
                         end = "12 s";
@@ -1444,15 +1487,27 @@ static void enemies_frame(Cpu *c) {
                     if (!end && e->apart_took && t > 1.0 && !own_down &&
                         !(their_down && env_on("SAVAGEWIND_COOP_DOWNBOTH", &downboth_c)))
                         end = "up again";
+                    // (ERAGUPHOLD, coop/enemyrag.inc) ours holds its own get-up while it draws the runner's: the runner's
+                    // is up, so ours is too
+                    if (!end && e->apart_took && t > 1.0 && dfresh && !their_down && !strncmp(dlas, "DownRecover", 11) &&
+                        eraguphold_on())
+                        end = "the runner's is up (ours held its get-up)";
                     if (end) {
                         if (!e->apart_took) e->apart_skip_ns = now;
+                        // (GETUPFIX, base1 case B / user video 17-38-46 1:22: the knock went in, life dropped, but the
+                        // game kept it running (own AS Run) for 1.5 s with its AI on under the runner's lying pose: the
+                        // fidget, then a lie-down 1 s late) after 0.45 s it follows again (AI off) and is drawn like a
+                        // standing copy: its AS held, the runner's pose by the bones
+                        if (!e->apart_took && getupfix_on()) erag_no_own(e->hash);
                         LOG("[coop] enemy %s %u: knock-down here ends after %.1f s (%s; own AS %s, theirs %s): following "
                             "again\n", e->name, e->hash, t, end, dlas, dfresh ? das : "-");
                         if (e->apart_took) e->down_end_ns = now;  // (DOWNEASE, enemy_follow)
+                        if (e->apart_took && getupfix_on() && !strncmp(end, "the runner's is up", 18)) erag_cut(e->hash);
                         e->apart_ns = 0, e->apart_pending = false, e->apart_took = false, e->down_copy = false;
                     }
-                } else if (!e->apart_ns && life > 0 && e->following && dfresh && !strncmp(das, "BlownOff", 8) &&
-                           !own_down && !(e->apart_skip_ns && now - e->apart_skip_ns < 5000000000ull)) {
+                } else if (!e->apart_ns && life > 0 && e->following && dfresh &&
+                           (!strncmp(das, "BlownOff", 8) ? !own_down : downcopy_late(das, dlas)) &&
+                           !(e->apart_skip_ns && now - e->apart_skip_ns < 5000000000ull)) {
                     enemy_ai(e, true);
                     e->following = false;
                     e->down_copy = true, e->apart_ns = now, e->apart_took = false, e->apart_as[0] = 0;
@@ -1595,13 +1650,26 @@ static void enemies_frame(Cpu *c) {
                 } else if (host && remote > e->applied_remote && flinch_on()) {
                     // (2026-12-01) enemy_hit: a class without a damage receiver at +0x840 (a Stal head among them)
                     // gets the life written instead; otherwise the game applies the hit itself.
-                    if (enemy_hit(e->actor, (int)(life - target)))
+                    // (HITKIND) the partner's game said what kind of hit it was: the same one here (a knock-down hit
+                    // knocks it down, not only a flinch). SAVAGEWIND_COOP_HITKIND=0: the flinch hit as before.
+                    uint32_t hkf = 0;
+                    double hk_age = 9;
+                    bool hk = hitkind_on() && coop_net_remote_enemy_flags(e->hash, &hkf, &hk_age) &&
+                              (hkf & COOP_ENEMY_HITKIND) && hk_age < 1.0;
+                    uint32_t hk_kind = (hkf & COOP_ENEMY_HIT_KIND_MASK) >> COOP_ENEMY_HIT_KIND_SHIFT;
+                    uint32_t hk_pow = (hkf & COOP_ENEMY_HIT_POW_MASK) >> COOP_ENEMY_HIT_POW_SHIFT;
+                    if (hk && enemy_inject(e->actor, (int)(life - target), (int)hk_kind)) {
+                        ST32(LD64(e->actor + ENEMY_RECEIVER) + 0x7c, hk_pow);
+                        e->inject_ns = now;
+                    } else if (enemy_hit(e->actor, (int)(life - target)))
                         e->inject_ns = now;
                     else
                         e->inject_ns = 0;
                     e->last = (int32_t)target;
-                    LOG("[coop] enemy %s %u hit by the other player: life %d -> %lld as a hit (their damage %u)\n",
-                        e->name, e->hash, life, (long long)target, remote);
+                    LOG("[coop] enemy %s %u hit by the other player: life %d -> %lld as a hit (their damage %u)%s\n",
+                        e->name, e->hash, life, (long long)target, remote, hk ? " (their hit's kind: HITKIND)" : "");
+                    if (hk) LOG("[coop] enemy %s %u: their hit replayed as kind %u power %u (HITKIND)\n", e->name, e->hash,
+                                hk_kind, hk_pow);
                 } else if (host && e->inject_ns && now - e->inject_ns < 300000000ull) {
                     e->last = (int32_t)target;  // (waiting for the game to apply the hit)
                 } else {
@@ -1634,8 +1702,9 @@ static void enemies_frame(Cpu *c) {
                     // (2026-12-02: the sparks below need neither; a follower has no receiver while its AI is off)
                     // (STALKNOCK) not on a Stal body: the game's flinch reaction there (SmallDamage) took the place of
                     // the knock-apart hit injected just above in the same frame; the sparks and sound still play
+                    // (GETUPFIX) nor on a copy whose own knock-down was just injected (the flinch replaced it)
                     if (life > 0 && in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER)) &&
-                        !(stal_body_name(e->name) && stalknock_on()))
+                        !(stal_body_name(e->name) && stalknock_on()) && !(e->down_copy && e->apart_ns && getupfix_on()))
                         enemy_flinch(c, e->actor, hdmg > 0 ? hdmg : 1);
                     e->hitfx_ns = now;
                     CoopState hrs;

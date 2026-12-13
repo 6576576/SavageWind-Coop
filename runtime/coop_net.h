@@ -519,6 +519,15 @@ bool coop_net_is_host(void);  // started without SAVAGEWIND_COOP_PEER: this side
 // Notice-type AS by itself): the host hands the enemy to the guest. A new bit in an existing field: older peers
 // ignore it.
 #define COOP_ENEMY_NOTICED (1u << 20)
+// (HITKIND, 2026-12-12, a player report: P2's hits did not show on P1's screen) The sender's own player hit this
+// enemy in the last 0.6 s (the damage total grew): the kind (receiver +0x54, 0..31) and power (+0x7c, 0..31) of that
+// hit as its game took it, so the game that runs the enemy replays the same hit (a spin / charged / jump attack
+// knocks it down there too, not only a flinch). New bits in an existing field: older peers ignore them.
+#define COOP_ENEMY_HITKIND (1u << 21)
+#define COOP_ENEMY_HIT_KIND_SHIFT 22
+#define COOP_ENEMY_HIT_KIND_MASK (31u << COOP_ENEMY_HIT_KIND_SHIFT)
+#define COOP_ENEMY_HIT_POW_SHIFT 27
+#define COOP_ENEMY_HIT_POW_MASK (31u << COOP_ENEMY_HIT_POW_SHIFT)
 #define COOP_ENEMY_ELEM_FRESH_NS 750000000ull
 uint32_t coop_net_remote_enemy_elem(uint32_t hash);
 // (58, host only: never on the wire) In the host's own entries (coop_net_set_enemies): which player runs the enemy
@@ -928,6 +937,21 @@ typedef struct {
     uint32_t taken;  // 0 when name is ""
 } CoopEnemyWeapon;
 bool coop_enemy_weapon_ok(const CoopEnemyWeapon *e);  // (the receiver's validation; tests)
+// (126, EWLOOSE, GitHub #111 bug 4) The weapon in an enemy's slot 0 that fell out of its hand while the slot still
+// names it (the game keeps the link while it lies on the ground), from the game that runs the enemy: `held` 0 = it
+// lies still at pos/rot (row-major rotation as a quaternion x y z w); `held` 1 = it is back in the hand (pos/rot 0).
+// The other game puts its own loose copy there, or arms its copy again when that one lies loose and the owner's is held.
+#define COOP_EV_ENEMY_WEAPON_REST 55
+typedef struct {
+    uint32_t hash;   // the enemy's shared key, not 0
+    uint8_t slot;    // 0
+    uint8_t held;    // 0 or 1
+    uint8_t pad[2];  // 0
+    char name[32];   // "Weapon_" + [A-Za-z0-9_], NUL-terminated, the rest 0
+    float pos[3];    // finite, |v| < 100000 (0 when held)
+    float rot[4];    // a unit quaternion (length 0.9..1.1) when lying; 0 when held
+} CoopEnemyWeaponRest;
+bool coop_enemy_weapon_rest_ok(const CoopEnemyWeaponRest *e);  // (the receiver's validation; tests)
 // (118, HOSTSAVE) "Host saves for everyone" (the host's option, CoopNamePacket.share_opts bit 7): the host's game made a
 // manual save / an autosave (the guests make the same kind of save and remember `id` for the slot it went to), or is
 // loading the save it knows as `id` (the guests load their save with that id; 0: none known, their newest).

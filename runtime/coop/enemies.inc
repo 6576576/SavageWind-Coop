@@ -243,6 +243,8 @@ static struct Enemy {
     uint64_t apart_try_ns; // (STALAPARTRETRY) the last knock-apart try (0: none yet since the apart began)
     bool down_copy;        // (DOWNCOPY) apart_ns is a knock-down here (not a Stal falling apart): see enemies_frame.inc
     uint64_t down_plus_ns; // (DOWNLIFE, #95) enemy_inject_down added +1 life for its 1-damage hit then (0: no)
+    uint8_t hk_kind, hk_pow;  // (HITKIND) the last received hit our own player's attack left in its receiver
+    uint64_t hk_seen_ns, hk_send_ns;  // (HITKIND) when it was seen / when it raised our damage total (sent 0.6 s)
     uint64_t dthrow_ns, dthrow_still_ns;  // (DEATHTHROW) our copy died while following: since then / the runner's still
     float dthrow_last[3];  // (DEATHTHROW) the runner's last position seen
     bool dthrow_logged;
@@ -2180,6 +2182,24 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
             snprintf(e->playing, sizeof e->playing, "%s", as);
             return;
         }
+        // (KNOCKHOLD, 2026-12-12 split play-test, video 0:07: P2's knock-down hit sent P2's copy flying here at once,
+        // then the runner's AS, still a beat old (Turn, Attack), pulled it up again, and the runner's knock-down came
+        // back ~1 s later: "didn't send it flying".) After our own hit was sent (HITKIND) a copy already in its own
+        // knock-down keeps it up to 1 s while the runner's AS is not one yet (DOWNCOPY takes over when it comes).
+        // SAVAGEWIND_COOP_KNOCKHOLD=0: off.
+        static int knockhold_c = -1;
+        bool own_knock = !strncmp(cur, "BlownOff", 8) || !strncmp(cur, "Down", 4);
+        bool their_knock = !strncmp(as, "BlownOff", 8) || !strncmp(as, "Down", 4);
+        // (also when ours already lies there, Down*, and theirs is only starting, BlownOff: no fall again from the top)
+        bool behind = !strncmp(cur, "Down", 4) && !strncmp(as, "BlownOff", 8);
+        if (own_knock && (!their_knock || behind) && life > 0 && e->hk_send_ns && now - e->hk_send_ns < 1500000000ull &&
+            env_on("SAVAGEWIND_COOP_KNOCKHOLD", &knockhold_c)) {
+            static int said;
+            if (said++ < 40)
+                LOG("[coop] enemy %s %u: our hit knocked it down here (%s); the runner's %s not played yet (KNOCKHOLD)\n",
+                    e->name, e->hash, cur, as);
+            return;
+        }
         if (strcmp(cur, as)) {
             // (STALEWAKE) The first mirror of this follow period replaces what our AI asked for last: that request
             // (often Notice, from the partner's avatar walking up) shows only now, one read after own_as was taken.
@@ -2305,6 +2325,23 @@ static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 
     }
 }
 
+static bool eraguphold_on(void) {  // (ERAGUPHOLD, coop/enemyrag.inc)
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ERAGUPHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_ERAGUPHOLD"), "0"));
+    return on;
+}
+// (GETUPFIX, 2026-12-12: Gemini's diagnosis + base1 probe: the copy's get-up "jiggles" on the other screen) see
+// coop/enemyrag.inc and coop/enemies_frame.inc. SAVAGEWIND_COOP_GETUPFIX=0: off.
+static bool getupfix_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_GETUPFIX") && !strcmp(getenv("SAVAGEWIND_COOP_GETUPFIX"), "0"));
+    return on;
+}
+static bool downcopylate_on(void) {  // (DOWNCOPYLATE, coop/enemies_frame.inc)
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_DOWNCOPYLATE") && !strcmp(getenv("SAVAGEWIND_COOP_DOWNCOPYLATE"), "0"));
+    return on;
+}
 // (FACECHECK) once a second per following copy: a facing error over 30 degrees goes to the log.
 // SAVAGEWIND_COOP_FACECHECK=0: no lines.
 static void enemy_face_log(Cpu *c, struct Enemy *e, uint64_t now) {
@@ -2414,6 +2451,10 @@ static bool enemy_inject_down(struct Enemy *e) {
 // is its own actor class; a follower's receiver is not created while its AI is off), a plain life write: the game
 // still reacts to a life that reached 0 in its own update. Returns whether a receiver took it. The caller owns the
 // bookkeeping (e->last / inject_ns) as before.
+static bool hitkind_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_HITKIND", &c);
+}
 static bool enemy_hit(uint64_t actor, int damage) {
     if (enemy_inject(actor, damage, 15)) return true;
     int32_t life = (int32_t)LD32(actor + ENEMY_LIFE);
@@ -2434,11 +2475,20 @@ static bool kick_on(void) {
 static void enemy_kick(struct Enemy *e, uint64_t now) {
     int32_t life = (int32_t)LD32(e->actor + ENEMY_LIFE);
     if (life <= 0 || !in_guest(LD64(e->actor + ENEMY_RECEIVER))) return;
+    // (HITKIND) our player's hit that handed it to us, as its game took it here (a knock-down hit knocks it down)
+    bool hk = e->hk_seen_ns && now - e->hk_seen_ns < 1500000000ull && hitkind_on();
+    int kind = hk ? e->hk_kind : 15;
     if (life < e->base) {
         ST32(e->actor + ENEMY_LIFE, (uint32_t)(life + 1));
-        enemy_inject(e->actor, 1, 15);
+        enemy_inject(e->actor, 1, kind);
     } else {
-        enemy_inject(e->actor, 0, 15);
+        enemy_inject(e->actor, 0, kind);
+    }
+    if (hk) {
+        ST32(LD64(e->actor + ENEMY_RECEIVER) + 0x7c, e->hk_pow);
+        LOG("[coop] enemy %s %u: taken over after our hit: replayed as kind %u power %u (HITKIND)\n", e->name, e->hash,
+            e->hk_kind, e->hk_pow);
+        e->hk_seen_ns = 0;
     }
     e->last = life;
     e->inject_ns = now;
