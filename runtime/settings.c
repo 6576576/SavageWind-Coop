@@ -964,6 +964,8 @@ void settings_load(void) {
         else if (!strcmp(key, "split_audio")) g_settings.split_audio = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
         else if (!strcmp(key, "split_layout")) g_settings.split_layout = atoi(val) == 1;
         else if (!strcmp(key, "split_pad")) g_settings.split_pad = atoi(val) >= 0 && atoi(val) < 4 ? atoi(val) : 1;
+        else if (!strcmp(key, "split_pad1")) g_settings.split_pad1 = atoi(val) >= 0 && atoi(val) <= 4 ? atoi(val) : 0;
+        else if (!strcmp(key, "split_windows")) g_settings.split_windows = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
         else if (!strcmp(key, "split_map_zoom")) g_settings.split_map_zoom = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
         else if (!strcmp(key, "split_share_settings")) g_settings.split_share_settings = atoi(val) != 0;
         else if (!strcmp(key, "split_audio_device"))
@@ -1370,7 +1372,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "coop_shared_story = %d\n", g_settings.coop_shared_story ? 1 : 0);
     fprintf(f, "coop_player_damage = %d\n", g_settings.coop_player_damage ? 1 : 0);
     fprintf(f, "split_audio = %d\n", g_settings.split_audio);
-    fprintf(f, "split_layout = %d\nsplit_pad = %d\n", g_settings.split_layout, g_settings.split_pad);
+    fprintf(f, "split_layout = %d\nsplit_pad = %d\nsplit_pad1 = %d\nsplit_windows = %d\n", g_settings.split_layout,
+            g_settings.split_pad, g_settings.split_pad1, g_settings.split_windows);
     fprintf(f, "split_map_zoom = %d\n", g_settings.split_map_zoom);
     fprintf(f, "split_share_settings = %d\n", g_settings.split_share_settings);
     if (g_settings.split_audio_device[0]) fprintf(f, "split_audio_device = %s\n", g_settings.split_audio_device);

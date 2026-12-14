@@ -84,9 +84,30 @@ bool env_off(const char *key) {
 
 bool is_guest() { return getenv("SAVAGEWIND_COOP_SPLIT_CHILD") != nullptr; }
 
+// (#121/#123, SPLITWIN) g_settings.split_windows: 0 one window (player 2 inside player 1's), 1 two windows (each in its
+// half of the main display; also what helps the AMD stalls of #121), 2 two screens (player 2 fullscreen on another
+// monitor, player 1 keeps its own window settings). 1 and 2 are for two players.
+int split_windows() { int v = g_settings.split_windows; return v >= 0 && v <= 2 ? v : 0; }
+std::string g_screen;  // (two screens) player 2's display: "screen:x,y,w,h" (runtime/window_size.c split_rect)
+std::string other_screen(SDL_Window *w) {
+    SDL_DisplayID mine = SDL_GetDisplayForWindow(w);
+    int n = 0;
+    SDL_DisplayID *ds = SDL_GetDisplays(&n);
+    std::string r;
+    for (int i = 0; ds && i < n && r.empty(); i++) {
+        SDL_Rect b;
+        if (ds[i] == mine || !SDL_GetDisplayBounds(ds[i], &b) || b.w <= 0 || b.h <= 0) continue;
+        char t[80];
+        snprintf(t, sizeof t, "screen:%d,%d,%d,%d", b.x, b.y, b.w, b.h);
+        r = t;
+    }
+    SDL_free(ds);
+    return r;
+}
+
 int max_guests() {
     // (more than one extra player needs the shared window: the two-window fallback has only two halves)
-    return env_off("SAVAGEWIND_COOP_SPLIT4") || env_off("SAVAGEWIND_COOP_SPLITEMBED") ? 1 : k_slots - 1;
+    return env_off("SAVAGEWIND_COOP_SPLIT4") || env_off("SAVAGEWIND_COOP_SPLITEMBED") || split_windows() ? 1 : k_slots - 1;
 }
 
 int free_slot() {
@@ -586,7 +607,7 @@ int split_audio_mode() {
 bool spawn_guest(const fs::path &data, int port, int pad, bool embed, int slot, bool banner = false) {
     const char *control = getenv("SAVAGEWIND_COOP_SPLIT_CONTROL");
     bool scratch = getenv("SAVAGEWIND_CONTROL") && control && *control;
-    const wchar_t *half = g_layout == COOP_SPLIT_LEFT ? L"right" : L"bottom";
+    std::wstring half = !g_screen.empty() ? widen(g_screen.c_str()) : g_layout == COOP_SPLIT_LEFT ? L"right" : L"bottom";
     // (4-player split screen) the sound choice is player 2's; players 3 and 4 play silently
     int audio = slot == 1 ? split_audio_mode() : SPLIT_AUDIO_OFF;
     std::wstring name = L"Player " + std::to_wstring(slot + 1);
@@ -776,6 +797,7 @@ bool start(SDL_Window *window, int layout, int pad) {
     if (first) {
         const char *host_choice = getenv("SAVAGEWIND_PAD");
         host_pad = host_choice && !strcmp(host_choice, "none") ? -1 : host_choice ? atoi(host_choice) : 0;
+        if (!host_choice && g_settings.split_pad1 >= 1 && g_settings.split_pad1 <= 4) host_pad = g_settings.split_pad1;  // (#120)
         if (host_pad < -1 || !host_pad || host_pad > 4) host_pad = pad == 1 ? -1 : 1;
         if (host_pad == pad) {
             fprintf(stderr, "[split] controller %d is already assigned to player 1\n", pad);
@@ -819,7 +841,13 @@ bool start(SDL_Window *window, int layout, int pad) {
         if (port) {
             fs::path data = prepare_data(slot);
             if (first) g_layout = layout;
-            bool embed = first ? !env_off("SAVAGEWIND_COOP_SPLITEMBED") : g_container != nullptr;
+            bool embed = first ? !env_off("SAVAGEWIND_COOP_SPLITEMBED") && !split_windows() : g_container != nullptr;
+            if (first) {
+                g_screen = split_windows() == 2 ? other_screen(window) : "";
+                if (split_windows() == 2 && g_screen.empty())
+                    fprintf(stderr, "[split] two screens: only one display found: two windows on it instead\n");
+                else if (!g_screen.empty()) fprintf(stderr, "[split] two screens: player 2 on %s\n", g_screen.c_str());
+            }
             HANDLE &stop = g_guests[slot].stop_event;
             stop = CreateEventW(nullptr, TRUE, FALSE, stop_event_name(GetCurrentProcessId(), slot).c_str());
             if (!stop) {
@@ -832,10 +860,12 @@ bool start(SDL_Window *window, int layout, int pad) {
                 launched = spawn_guest(data, port, pad, embed, slot);
                 if (launched) {
                     g_pad = host_pad;
+                    if (first) fprintf(stderr, "[split] player 1's controller: %d (%s)\n", host_pad,
+                                       getenv("SAVAGEWIND_PAD") ? "SAVAGEWIND_PAD" : g_settings.split_pad1 ? "menu" : "auto");
                     g_guests[slot].pad = pad;
                     g_count++;
                     if (first && embed) winsize_apply(window);
-                    else if (first) {
+                    else if (first && g_screen.empty()) {
                         SDL_SetWindowFullscreen(window, false);
                         SDL_SyncWindow(window);
                         GetWindowPlacement(hwnd(window), &g_host_placement);

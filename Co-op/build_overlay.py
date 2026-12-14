@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-13-partnersnd3'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-14-lookglider'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -1933,10 +1933,17 @@ def look_option_new_models(name, opt_dirs, seen_dirs):
         return 0
     import shutil
     added = 0
+    # (#119) models the game keeps inside TitleBG.pack (the paraglider Item_Parastole2) are not new either: a look's
+    # copy of them goes into the look's own pack (LOOKGLIDERPACK), not into the world
+    try:
+        packed = {f.name for f in oead.Sarc(open(os.path.join(GAME, 'Pack', 'TitleBG.pack'), 'rb').read()).get_files()
+                  if f.name.startswith('Model/')}
+    except Exception:
+        packed = set()
     for od in opt_dirs:
         try:
             rels = sorted(r for r in tree_rels(od) if r.startswith('Model/') and r.endswith('.sbfres')
-                          and not os.path.isfile(os.path.join(GAME, *r.split('/'))))
+                          and not os.path.isfile(os.path.join(GAME, *r.split('/'))) and r not in packed)
             if not rels:
                 continue
             opt_root = os.path.dirname(os.path.dirname(os.path.abspath(od)))
@@ -2778,6 +2785,28 @@ def link_mods(layers, out):
                         w.files[GP_REL] = GP_PATCH['gp']
                     elif base.get_file(GP_REL) is not None:  # (never the mod's bare patch in a plain copy)
                         w.files[GP_REL] = bytes(base.get_file(GP_REL).data)
+                # (#119 LOOKGLIDERPACK) a look whose own paraglider comes as loose files (Linkle's "Umbrella Glider"
+                # option): the game reads Item_Parastole2 from TitleBG.pack, which kept the game's glider, so the
+                # player flew the vanilla one. The look's copy of the pack gets the look's glider.
+                if (GLIDER and src[2] == 'Pack/TitleBG.pack' and f'{LINK_DIR}/' in dst.replace(os.sep, '/')
+                        and os.environ.get('SAVAGEWIND_COOP_LOOKGLIDERPACK') != '0'):
+                    put = [n for n in GLIDER_FILES if 'Model/' + n in w.files]
+                    for n in put:
+                        w.files['Model/' + n] = GLIDER[0][n]
+                    if put:
+                        print(f'look {LINK_K}: its own paraglider put into its {src[2]} ({", ".join(put)})')
+                # (#119 LOOKANIMPACK, same cause) the option also ships its own loose Player_Animation (her umbrella
+                # glide); the pack kept the base mod's, so she glided with both hands up as with the vanilla glider.
+                # MOD_PLAYER_ANIM is the loose one when the look has one (mod_looks: loose after pack).
+                if (MOD_PLAYER_ANIM is not None and src[2] == 'Pack/TitleBG.pack'
+                        and f'{LINK_DIR}/' in dst.replace(os.sep, '/') and 'Model/Player_Animation.sbfres' in w.files
+                        and os.environ.get('SAVAGEWIND_COOP_LOOKANIMPACK') != '0'):
+                    want = MOD_PLAYER_ANIM[0]
+                    in_mod = mod.get_file('Model/Player_Animation.sbfres')  # (what the pack has before the clip fix)
+                    if in_mod is None or unyaz(want) != unyaz(bytes(in_mod.data)):
+                        w.files['Model/Player_Animation.sbfres'] = (want if keep_disabled_clips()
+                                                                    else enable_disabled_clips(want))
+                        print(f'look {LINK_K}: its own loose Player_Animation put into its {src[2]}')
                 with open(dst, 'wb') as f:
                     f.write(bytes(w.write()[1]))
                 copied += 1

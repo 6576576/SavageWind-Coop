@@ -704,7 +704,10 @@ static void astree_write(uint64_t actor, const CoopAsTree *t) {
     uint64_t s = asin_slot(h, 21), v = s ? LD64(s) : 0;
     if (in_guest(v)) memcpy((void *)(uintptr_t)v, t->normal, 12);
     s = asin_slot(h, 66), v = s ? LD64(s) : 0;
-    if (in_guest(v)) ST64(v, t->bools);
+    if (in_guest(v)) {
+        uint64_t bits = t->bools;
+        ST64(v, bits);
+    }
     if ((s = asin_slot(h, 42))) ST32(s, (uint32_t)(int32_t)t->charge);
     if ((s = asin_slot(h, 43))) ST32(s, (uint32_t)(int32_t)t->combo);
     for (int i = 0; i < COOP_ASIN_STRS; i++)
@@ -850,9 +853,16 @@ static void astree_play_all(Cpu *c, const char *name, int s, int l) {
         static unsigned said;
         if (said++ < 10) LOG("[coop] tree: %s: the partner has no shield: %s (NOSHIELD)\n", plain, astree_noshield ? "the left arm stays down" : "not in this overlay");
     }
+    // (#122 DRAWSNAP, FairoxSama's video: the player's own draw / sheathe snaps the arm to the grab pose at once; the
+    // figure blended into it over the AS-to-AS frames, so the hand travelled to the weapon) a draw / sheathe starts
+    // with no blend, as the game's own cancelled draw does. SAVAGEWIND_COOP_DRAWSNAP=0: blended, as before.
+    static int snap_on = -1;
+    if (snap_on < 0) snap_on = look_on("SAVAGEWIND_COOP_DRAWSNAP");
+    bool snap = snap_on && name && (starts(name, "WeaponEquip") || starts(name, "CoopEquip") ||
+                                    starts(name, "ItemEquipLeft") || starts(name, "GuardEquip"));
     for (int k = 0; k < ASTREE_TARGETS; k++)
         if (astree.targets[k]) {
-            if (name) play_anim_l(c, astree.targets[k], name, s, l);
+            if (name) play_anim_lm(c, astree.targets[k], name, s, l, !snap);
             else stop_anim_l(c, astree.targets[k], s, l);
         }
 }
@@ -1370,6 +1380,43 @@ static bool astree_frame(Cpu *c, bool resync) {
         }
         if (equipon_on && eq_cand && !t.as[up] && (eq_ok || !equiplate))
             t.as[main] = t.as[arm], t.seq[main] = t.seq[arm], t.as[arm] = 0;
+        // (STANCEOFF, 2026-12-14, user: the sheathe from the fighting stance "looks way off"; probe_stance,
+        // probe_moveoff + equip_cmp.py) Whenever the player draws / sheathes in 2.0 alone (from the stance over
+        // WaitAttention, walking over Move, a quick draw right after a sheathe; 1.1 holds an idle upper loop for a few
+        // frames or nothing), the avatar's 2.0 copy drew another arm path: hand 30-80 cm off for the whole clip, with
+        // every layer, frame, weight and input equal (cause not found; bool-bit experiments changed nothing). Played in
+        // 1.1 (the upper body; astree_upper_weight zeroes 1.0 under it) it matches within ~1-6 cm, like the plain
+        // draw / sheathe promoted into 1.0 above. Only until the clip has played once: 2.0 keeps the name after a draw
+        // ends, and 1.1 would then hold the upper body still. SAVAGEWIND_COOP_STANCEOFF=0: off.
+        static int stanceoff = -1;
+        static uint16_t so_done_as;
+        static uint8_t so_done_seq;
+        if (stanceoff < 0) stanceoff = look_on("SAVAGEWIND_COOP_STANCEOFF");
+        const char *upn = t.as[up] && t.as[up] < COOP_AS_NAME_COUNT ? coop_as_names[t.as[up]] : "";
+        bool so_up_free = !upn[0] || astree_upper_loop(upn) || starts(upn, "WaitAttention") || starts(upn, "MoveAttention");
+        if (stanceoff && t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] != t.as[arm] && so_up_free &&
+            !(so_done_as == t.as[arm] && so_done_seq == t.seq[arm])) {
+            uint64_t av = astree.targets[0];
+            uint64_t r11 = av ? as_layer_rec(av, 1, 1) : 0, tm = 0;
+            bool ended = false;
+            if (r11 && !strcmp(as_layer_name(r11), coop_as_names[t.as[arm]]) && astree.as[up] == t.as[arm] &&
+                astree.seq[up] == t.seq[arm] && (tm = as_layer_time(c, r11))) {
+                float fr = LDF32(tm + 4), end = LDF32(tm + 20);
+                ended = end > 1 && fr >= end - 0.6f;
+            }
+            if (ended) {
+                so_done_as = t.as[arm], so_done_seq = t.seq[arm];
+                t.as[arm] = 0, t.seq[arm] = 0;  // (played: not again on the arm either)
+            } else {
+                t.as[up] = t.as[arm], t.seq[up] = t.seq[arm], t.as[arm] = 0, t.seq[arm] = 0;
+                static unsigned said;
+                if (said++ < 3) LOG("[coop] tree: draw / sheathe over another body AS played on the upper body (STANCEOFF)\n");
+            }
+        } else if (stanceoff && so_done_as == t.as[arm] && so_done_seq == t.seq[arm] && t.as[arm]) {
+            t.as[arm] = 0, t.seq[arm] = 0;
+        } else if (!t.as[arm] || t.as[arm] != so_done_as) {
+            so_done_as = 0;
+        }
     }
     // (EQUIPHOLD, 2026-12-09, GitHub #105 "sometimes puts the spear / two-handed weapon away as if it were a shield or a
     // bow"; probe_weap105 EQUIPTRACE: the sender's Weapon input (kind 44) goes "" a third of the way into every
@@ -1394,6 +1441,28 @@ static bool astree_frame(Cpu *c, bool resync) {
     }
     if (astree.active && eat_frame(c, &t, &resync)) return true;  // (coop/eat.inc: the other player eats in the menu)
     bool enter = !astree.active;
+    // (OFFHOLD, 2026-12-14, user: the sheathe from the fighting stance "looks way off") WaitAttention picks its clip by
+    // the Weapon input (kind 44) and re-judges every frame: a sword gives Nml_LockonBattle_Wait (36 frames), none gives
+    // Nml_Lockon_Wait (48). Mid-sheathe (WeaponEquipOff in 2.0, frame ~4.5) the sender's Weapon becomes "": the
+    // player's own body keeps the battle clip until the sheathe ends, the avatar switched at once (probe_stance:
+    // its right hand ~25 cm out for the rest of the sheathe). While WeaponEquipOff plays over WaitAttention the avatar
+    // keeps the last weapon. SAVAGEWIND_COOP_OFFHOLD=0: off.
+    {
+        static int on = -1;
+        static uint16_t off_as, wa_as;
+        static uint8_t held;
+        if (on < 0) on = look_on("SAVAGEWIND_COOP_OFFHOLD"),
+                    off_as = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, "WeaponEquipOff"),
+                    wa_as = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, "WaitAttention");
+        bool off = on && off_as && wa_as && eqc_raw == off_as && t.as[0] == wa_as;  // (as sent: STANCEOFF may have moved it)
+        if (!off) held = 0;
+        else if (t.str[0]) held = t.str[0];
+        else if (held) {
+            static unsigned said;
+            if (said++ < 3) LOG("[coop] tree: sheathe from the stance: weapon input kept until it ends (OFFHOLD)\n");
+            t.str[0] = held;
+        }
+    }
     astree.rx = t;
     astree.have = 1;
     for (int k = 0; k < ASTREE_TARGETS; k++)

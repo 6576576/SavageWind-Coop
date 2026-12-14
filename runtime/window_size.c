@@ -343,6 +343,13 @@ static bool split_rect(SDL_Rect *r) {
     const char *s = getenv("SAVAGEWIND_SPLIT");
     if (!s || !*s) s = coop_split_host_half();
     if (!s || !*s) return false;
+    // (#123, two screens) "screen:x,y,w,h": the whole of that display (player 1 chose its own window there)
+    if (!strncmp(s, "screen:", 7)) {
+        int x, y, w, h;
+        if (sscanf(s + 7, "%d,%d,%d,%d", &x, &y, &w, &h) != 4 || w <= 0 || h <= 0) return false;
+        r->x = x, r->y = y, r->w = w, r->h = h;
+        return true;
+    }
     SDL_Rect u;
     SDL_DisplayID d = SDL_GetPrimaryDisplay();
     if (!d || !SDL_GetDisplayUsableBounds(d, &u)) return false;

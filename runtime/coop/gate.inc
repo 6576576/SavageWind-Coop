@@ -292,6 +292,7 @@ static bool held_by_live_enemy(uint64_t a) {
     return false;
 }
 static bool event_running(void);
+static bool beast_appear_from_partner(const char *flag, uint32_t area);  // (coop/beast.inc)
 static bool event_start_args(Cpu *c, uint64_t actor, const char *flow, const char *entry, const char *sname,
                              const char *sval, const char *bname, bool bval);
 // (2026-11-15: show this screen to the other player too, so they see what was in the chest) Items from the
@@ -728,6 +729,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         w.flag[sizeof w.flag - 1] = 0;
         peer_world_chest = false, peer_world_map = false;
         kor_hold_last = -1;
+        // (BEASTCATCHUP, beast.inc) the partner's boss fight is on: never set raw here, our own start is played
+        if (beast_appear_from_partner(w.flag, w.area)) { peer_world_taken = false; return; }
         // (FARTRAVEL, sharedinv.inc) a travel point the partner unlocked, with Shared progression: ours too, anywhere
         if (sinv_travel_peer(w.flag, w.pos, me)) {
             peer_world_taken = false;

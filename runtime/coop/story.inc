@@ -320,6 +320,7 @@ static struct { EvStory e; bool pending, spot, ride; uint64_t at, idle_since; } 
 static struct { char flow[48], entry[48]; uint64_t at; } story_done[8];  // events that ran here (dedup)
 static struct { char flow[48], entry[48]; uint64_t at; } story_mine;  // the event we started for them (not sent back)
 static void story_ack(const char *flow, const char *entry, bool started);
+static bool beast_join_quiet(void);  // (coop/beast.inc)
 static void story_ev(const uint8_t *data, int len) {
     if (len != (int)sizeof(EvStory)) return;
     EvStory e;
@@ -488,6 +489,10 @@ static void story_started(Cpu *c, const char *flow, const char *entry, uint64_t 
     CoopState rs;
     double rage = 99;
     bool peer = coop_net_get_remote(&rs, &rage) && rage < 5.0;
+    if (!replayed && beast_join_quiet()) {  // (BEASTCATCHUP, beast.inc: our late start of the partner's boss fight)
+        LOG("[coop] story: cutscene %s / %s here: our own catch-up of the partner's boss fight, not sent\n", flow, entry);
+        return;
+    }
     if (!replayed && story_shared(flow, entry) && peer) {
         EvStory e = {{0}, {0}, {0}, here};
         snprintf(e.flow, sizeof e.flow, "%s", flow);

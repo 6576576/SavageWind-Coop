@@ -4,9 +4,9 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.3.2 in one line:** fixes a guest crash near cut trees (#117), on top of 0.6.3.1's fixes for the 0.6.3 bug
-reports. Same protocol as 0.6.3 (126): it still plays with 0.6.3 and 0.6.3.1, but update both games. 0.6.2 or older
-doesn't connect.
+**0.6.4 in one line:** split screen in two separate windows, the partner's sword moves closer to yours, Linkle's
+umbrella glider again, and fixes for a freeze near Zora's Domain (#22) and a missing Waterblight Ganon (#124). Same
+protocol as 0.6.3 (126): it still plays with 0.6.3.x, but update both games. 0.6.2 or older doesn't connect.
 
 ## Quick start
 
@@ -15,8 +15,8 @@ the game must start and play normally first). **Co-op 0.6.x needs Savage Wind 0.
 older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.3.2 uses
-   protocol 126, plays with 0.6.3 and 0.6.3.1, and does not play with 0.6.2 or older).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.4 uses
+   protocol 126, plays with 0.6.3.x, and does not play with 0.6.2 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -93,6 +93,11 @@ so save first). Each PC keeps its own saves.
 Options > Co-op > **Split screen** tab: choose a layout (top/bottom or side by side) and player 2's controller, then **Add player 2**.
 Both games share one window. Player 2 loads a save in their half (their own copy, in the `split-player2` folder).
 
+- **Split-screen windows:** **One window** (both games in one window, as before), **Two windows** (each player's game
+  in its own window, side by side on the main display; try this if one window stutters while it is focused, seen on
+  an AMD laptop, #121) or **Two screens** (player 2 borderless on a second monitor; with one monitor it falls back to
+  two windows). Changes apply the next time you add player 2.
+- **Player 1 controller:** **Auto** or controller 1-4, if the wrong pad drives player 1.
 - Click a half or press **Ctrl+Tab** to move the keyboard and mouse there. **F11**: fullscreen. **Remove player 2**
   ends their game; closing the window ends both.
 - **Player 2 sound:** **Off** (only player 1's game makes sound), **own device** (player 2 hears everything on another

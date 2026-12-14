@@ -1134,11 +1134,30 @@ static int back_bone(int k, int b) {
 // avatar's hand; sent relative to Arm_2_R it should hang like the real one. Only Weapon_Lsword_* (one-handed swords, bows
 // and shields looked right). NOT tried in a game yet: off by default, SAVAGEWIND_COOP_HOLDARM=1 turns it on (both
 // players need protocol 72 for the new bone).
-static int held_arm_bone(int k, const char *name, int b) {
-    static int on = -1;
+static int held_arm_bone(int k, const char *name, int b, const float m[12]) {
+    static int on = -1, offwide = -1;
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HOLDARM") && !strcmp(getenv("SAVAGEWIND_COOP_HOLDARM"), "0"));  // (on by default since 2026-11-18 23:20, by design; =0 off)
     if (!on || k != COOP_GEAR_WEAPON || b != COOP_BONE_WEAPON_R || !bone_have[COOP_BONE_ARM_R]) return b;
-    return !strncmp(name, "Weapon_Lsword_", 14) ? COOP_BONE_ARM_R : b;
+    if (strncmp(name, "Weapon_Lsword_", 14)) return b;
+    // (HOLDWIDE, 2026-12-13, user video: the partner's hands missed the Korok Leaf's stalk) The Korok Leaf sits 90 deg
+    // off our Weapon_R in the hand (a probe: "held Weapon_Lsword_056 vs our Weapon_R: 0.000 m, 90 deg"): its own model
+    // offset, not a turned wrist (the two-handers measured ~50). HOLDWRIST then turned the avatar's wrist 90 deg and the
+    // hand no longer closed on the stalk. A held weapon more than 70 deg off Weapon_R is sent on Weapon_R as it is (the
+    // wrist keeps the animation's angle). SAVAGEWIND_COOP_HOLDWIDE=0: off.
+    // Decided once per item while it is in the hand (no flipping between the two bones during a swing).
+    if (offwide < 0) offwide = look_on("SAVAGEWIND_COOP_HOLDWIDE");
+    static char wide_name[32];
+    static bool wide;
+    float wi[12], gw[12];
+    if (offwide && strcmp(wide_name, name) && bone_have[COOP_BONE_WEAPON_R] && mtx_inv(bone_now[COOP_BONE_WEAPON_R], wi)) {
+        mtx_mul(wi, m, gw);
+        float cosang = (gw[0] + gw[5] + gw[10] - 1) * 0.5f;
+        wide = cosang < 0.342f;  // (cos 70 deg)
+        snprintf(wide_name, sizeof wide_name, "%s", name);
+        LOG("[coop] look: %s held %.0f deg off Weapon_R: sent on %s (HOLDWIDE)\n", name,
+            acosf(fmaxf(-1.0f, fminf(1.0f, cosang))) * 57.2958f, wide ? "Weapon_R" : "Arm_2_R");
+    }
+    return offwide && wide && !strcmp(wide_name, name) ? b : COOP_BONE_ARM_R;
 }
 static bool bone_matrix(Cpu *c, uint64_t actor, const char *bone, float out[12]);
 // (dev, 2026-12-10, GitHub #104 "frozen pose at the top of a climb") SAVAGEWIND_COOP_CLIMBTRACE=1: while our Link ("own")
@@ -1147,16 +1166,25 @@ static bool bone_matrix(Cpu *c, uint64_t actor, const char *bone, float out[12])
 static uint64_t as_layer_time(Cpu *c, uint64_t rec);  // (coop/astree.inc)
 static uint64_t asin_holder(uint64_t actor);
 static uint64_t asin_slot(uint64_t h, int kind);
+static const char *asin_str(uint64_t slot);
 static void climb_diag(Cpu *c, const char *who, uint64_t actor) {
     static int on = -1;
     static uint64_t until_ns[2];
     static unsigned said[2];
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_CLIMBTRACE") && !strcmp(getenv("SAVAGEWIND_COOP_CLIMBTRACE"), "1");
+    // (=2, 2026-12-13: the same trace around a draw / sheathe, to time the avatar against our Link)
+    if (on < 0) on = getenv("SAVAGEWIND_COOP_CLIMBTRACE") ? atoi(getenv("SAVAGEWIND_COOP_CLIMBTRACE")) : 0;
     if (!on || !actor) return;
     int w = who[0] == 'a';
     const char *n0 = as_layer_name(as_layer_rec(actor, 0, 0));
     uint64_t now = plat_now_ns();
-    if (!strncmp(n0, "Climb", 5) || !strncmp(n0, "Wall", 4)) until_ns[w] = now + 3000000000ull;
+    if (on == 3) until_ns[w] = now + 1000000000ull;  // (=3: every frame)
+    if (on == 1 && (!strncmp(n0, "Climb", 5) || !strncmp(n0, "Wall", 4))) until_ns[w] = now + 3000000000ull;
+    for (int l = 0; on == 2 && l < 3; l++) {
+        const char *nl = as_layer_name(as_layer_rec(actor, l ? 1 : 0, l ? l - 1 : 0));
+        if (!strncmp(nl, "Weapon", 6) || !strncmp(nl, "CoopEquip", 9) || !strncmp(nl, "GuardEquip", 10) ||
+            !strncmp(nl, "ItemEquip", 9))
+            until_ns[w] = now + 1500000000ull;
+    }
     if (now > until_ns[w] || said[w] > 40000) return;
     said[w]++;
     struct timespec ts;
@@ -1176,11 +1204,20 @@ static void climb_diag(Cpu *c, const char *who, uint64_t actor) {
     float wall = -999;
     if (ws) memcpy(&wall, (void *)(uintptr_t)ws, 4);
     n += (size_t)snprintf(line + n, sizeof line - n, " wall %.2f", wall);
+    if (on >= 2) {  // (the sheathe's selectors: Attention (48) and the stick value (0))
+        uint64_t h = asin_holder(actor), s48 = asin_slot(h, 48), s0 = asin_slot(h, 0);
+        float st = -1;
+        if (s0) memcpy(&st, (void *)(uintptr_t)s0, 4);
+        uint64_t s66 = asin_slot(h, 66), bv = s66 ? LD64(s66) : 0, bb = in_guest(bv) ? LD64(bv) : 0;
+        n += (size_t)snprintf(line + n, sizeof line - n, " attn '%.20s' weap '%.20s' stick %.2f bools %016llx", s48 ? asin_str(s48) : "?",
+                              asin_slot(h, 44) ? asin_str(asin_slot(h, 44)) : "?", st,
+                              (unsigned long long)bb);
+    }
     const float *am = (const float *)(uintptr_t)(actor + ACTOR_MTX);
     n += (size_t)snprintf(line + n, sizeof line - n, " | at %.2f %.2f %.2f", am[3], am[7], am[11]);
-    static const char *const bones[] = {"Skl_Root", "Head", "Wrist_L", "Wrist_R", "Ankle_L", "Ankle_R"};
+    static const char *const bones[] = {"Skl_Root", "Head", "Wrist_L", "Wrist_R", "Ankle_L", "Ankle_R", "Spine_2", "Arm_1_R", "Arm_2_R"};
     float m[12];
-    for (int b = 0; b < 6; b++)
+    for (int b = 0; b < (on >= 2 ? 9 : 6); b++)
         if (bone_matrix(c, actor, bones[b], m))
             n += (size_t)snprintf(line + n, sizeof line - n, " %s %.2f %.2f %.2f", bones[b], m[3] - am[3], m[7] - am[7], m[11] - am[11]);
     LOG("[coop] climbtrace %s %lld.%03ld%s\n", who, (long long)(ts.tv_sec % 86400), ts.tv_nsec / 1000000, line);
@@ -1465,7 +1502,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         if (b != h->bone && coop_look_log()) LOG("[coop] look: %s now on %s (%.3f m)\n", h->name, coop_bone_name[b], d);
         h->bone = b;
         b = back_bone(k, b);
-        b = held_arm_bone(k, h->name, b);
+        b = held_arm_bone(k, h->name, b, m);
         if (!mtx_inv(bone_now[b], inv)) continue;
         snprintf(g->name, sizeof g->name, "%s", h->name);
         g->bone = (uint8_t)b;
@@ -1576,6 +1613,26 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         static const float slate_rel_default[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         if (paused_pad && slate_hand.name[0]) *g = slate_hand;
         else if (paused_pad && g->name[0]) g->bone = COOP_BONE_WEAPON_L, memcpy(g->rel, slate_rel_default, sizeof g->rel);
+        // (PADSTOW, 2026-12-13, user video: with a sword and shield drawn, opening the weapon wheel showed the partner
+        // holding the Slate up with the shield still on that arm, in front of the Slate.) While the menu pose is sent,
+        // a weapon / shield / bow held in a hand is sent at the place it last had on the back (the same item), or not
+        // at all when it was never seen there: like a rune use, the Slate pose has empty hands.
+        // SAVAGEWIND_COOP_PADSTOW=0: off.
+        static int stow_on = -1;
+        static CoopGear stowed[3];
+        if (stow_on < 0) stow_on = look_on("SAVAGEWIND_COOP_PADSTOW");
+        for (int k = COOP_GEAR_WEAPON; stow_on && k <= COOP_GEAR_BOW; k++) {
+            CoopGear *w = &s->gear[k];
+            if (!w->name[0]) continue;
+            bool in_hand = w->bone == COOP_BONE_WEAPON_R || w->bone == COOP_BONE_WEAPON_L || w->bone == COOP_BONE_ARM_R;
+            if (!paused_pad) {
+                if (!in_hand && w->bone != COOP_BONE_NONE) stowed[k] = *w;
+                continue;
+            }
+            if (!in_hand) continue;
+            if (!strcmp(stowed[k].name, w->name)) *w = stowed[k];
+            else w->bone = COOP_BONE_NONE;
+        }
     }
     // Carried prop (protocol 21: remote bombs, barrels, pots, rocks carried overhead)
     static char last_carried_name[32] = "";
@@ -2898,6 +2955,23 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
             gear_puppet(k, g->name, want);
         if (k == COOP_GEAR_GLIDER && glider_wait_frame(c, p, want)) continue;
         if (!pup_need(c, p, want)) continue;
+        // (GEARLAG, 2026-12-13, user video "when the sword appears it's not in the right position"; probe_stow trace: the
+        // sender moves the sword to Weapon_R on the draw's first frame, where our Link's hand is already at the hilt, but
+        // the avatar shows the new animation one frame after it is started: for that frame its hand was still at the hip
+        // with the sword in it.) A move of the same item between two bones (back <-> hand) is shown N frames late, so it
+        // lands with the animation. SAVAGEWIND_COOP_GEARLAG=N (default 1; 0 = off).
+        static int lag = -1;
+        static CoopGear shown[COOP_GEAR_COUNT];
+        static uint8_t held_n[COOP_GEAR_COUNT];
+        if (lag < 0) lag = getenv("SAVAGEWIND_COOP_GEARLAG") ? atoi(getenv("SAVAGEWIND_COOP_GEARLAG")) : 1;
+        CoopGear gd;
+        if (lag > 0 && g) {
+            if (!strcmp(shown[k].name, g->name) && shown[k].bone != g->bone && shown[k].bone != COOP_BONE_NONE &&
+                held_n[k] < lag)
+                held_n[k]++, gd = shown[k];
+            else held_n[k] = 0, gd = *g, shown[k] = *g;
+            g = &gd;
+        }
         float m[12];
         if (!gear_world(c, g, m)) continue;
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);

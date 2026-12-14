@@ -93,7 +93,14 @@ static void grip_frame(Cpu *c, const CoopState *rs, bool have) {
                 grip.said_ns = now + 3000000000ull, LOG("[coop] look: %s held: avatar wrist turned %.0f deg (HOLDWRIST)\n", g->name, deg);
         }
     }
-    grip.w += want && grip.have_q ? dt / GRIP_IN_S : -dt / GRIP_OUT_S;
+    // (GRIPSNAP, 2026-12-13, user video: at a draw the big sword first showed off the hand) A weapon that has just come
+    // into the hand (nothing turned yet) gets the whole turn at once: the 0.15 s blend-in showed the sword crossing the
+    // fist while the wrist caught up. Blending out (and a change while held) are smooth as before.
+    // SAVAGEWIND_COOP_GRIPSNAP=0: blend in as before.
+    static int snap = -1;
+    if (snap < 0) snap = look_on("SAVAGEWIND_COOP_GRIPSNAP");
+    if (snap && want && grip.have_q && grip.w <= 0) grip.w = 1;
+    else grip.w += want && grip.have_q ? dt / GRIP_IN_S : -dt / GRIP_OUT_S;
     grip.w = grip.w > 1 ? 1 : grip.w < 0 ? 0 : grip.w;
     if (grip.w <= 0 && !grip.have_d) return;  // (nothing written yet / back to the identity already)
     float id[4] = {0, 0, 0, 1}, qb[4], r9[9], dn[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};

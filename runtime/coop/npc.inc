@@ -324,7 +324,14 @@ static int npc_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
     CoopState rs;
     double rage = 99;
     bool partner_here = coop_net_get_remote(&rs, &rage) && rage < 1.0 && (rs.flags & COOP_FLAG_IN_WORLD);
-    bool in_event = evcalm_held();
+    // (NPCEVENT, GitHub #22, 2026-12-14: the road to Zora's Domain, both players stuck for good in GotoZoraVillage /
+    // Ready_Npc_Zora025_Call.) An NPC's own event (it calls Link over, then turns, talks, points: actions on the NPC with
+    // IsWaitFinish) needs the NPC's AI running until the event ends. "Our Link held" alone dropped out whenever his AS
+    // left Demo*/Talk* for a moment while the event still ran (the guest's log: Jump, WeaponEquipOn), and the NPC went
+    // back to following with its AI off: the event waited on it forever. Now any event running in our game keeps
+    // every NPC on its own AI. SAVAGEWIND_COOP_NPCEVENT=0: Link held only, as before.
+    static int npcevent_c = -1;
+    bool in_event = evcalm_held() || (env_on("SAVAGEWIND_COOP_NPCEVENT", &npcevent_c) && framepace_in_event());
     // (2026-12-04: NPCs froze for the other player while one player had the game paused nearby.) A paused game's NPCs stand frozen, and its owner kept sending that frozen pose, so the
     // other player's copy stood still too. Now a paused player hands its NPCs over: the host gives them to the guest at
     // once (npc_owner), a paused guest sends no NPC entries, so the host runs them again within NPC_MAX_AGE / 3 s.

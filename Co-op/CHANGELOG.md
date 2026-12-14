@@ -1,5 +1,33 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.4 (2026-12-14)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.3 (126): it still connects to 0.6.3.x, but both players
+should update. The first start rebuilds the co-op files once (a few minutes).
+
+#### New
+- **Split screen in two windows (#121, #123)**: Options > Co-op > Split screen > **Split-screen windows**: One window
+  (as before), **Two windows** (each player's game in its own window, side by side) or **Two screens** (player 2 on a
+  second monitor). If one window stutters while it is focused (seen on an AMD laptop), try Two windows. Two real
+  monitors were not tested (only one here).
+- **Choose player 1's controller (#120)**: Split screen > **Player 1 controller**: Auto or controller 1-4.
+
+#### Fixed
+- **Freeze on the road to Zora's Domain (#22)**: when a Zora called you over, both players could get stuck for good
+  (camera and jump still worked). The co-op took over that Zora's movement for a moment in the middle of its own
+  scene, and the scene waited for it forever. Now nobody near you is taken over while any scene or talk runs in
+  your game.
+- **Waterblight Ganon missing for player 2 (#124)**: a player who came into Vah Ruta after the terminals were done
+  (split screen's player 2 with an older save, or after rejoining) still had terminals left in their own game, so the
+  boss never appeared for them and the screen went black after its intro. Players in the same Divine Beast now catch
+  each other up on the terminals, and a player who joins during the boss fight gets the boss's intro and the boss.
+  Tested in Vah Ruta; the other three beasts use the same code but were not tested.
+- **Linkle's Umbrella Glider (#119)**: the look option's umbrella and its one-handed glide show again.
+- **The partner drawing and sheathing weapons (#122)**: the partner's arm now follows the same path as yours when a
+  sword, two-handed sword or spear is drawn or put away (also from the fighting stance and while walking), without
+  the old blend, and their moves show sooner on your screen. The Korok Leaf sits in the partner's hand, and weapons
+  go to their back while they look at the Sheikah Slate.
+
 ## 0.6.3.2 (2026-12-13)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.3 (126): it still connects to 0.6.3 and 0.6.3.1, but both

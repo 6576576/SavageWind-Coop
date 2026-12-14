@@ -176,7 +176,7 @@ static void look_read(void) {
     }
     look_have = look_n > 0;
     const char *e = getenv("SAVAGEWIND_COOP_LOOK");
-    int want = e && *e ? ((!strcmp(e, "mod") || !strcmp(e, "1")) ? 1 : 0) : g_settings.coop_look;
+    int want = e && *e ? (!strcmp(e, "mod") ? 1 : atoi(e)) : g_settings.coop_look;  // (a number: that look, 0 / "game": Link)
     if (want < 0 || want > look_n) want = 0;  // (a look this overlay does not have: Link)
     look_index = want;
     if (want || look_n)
