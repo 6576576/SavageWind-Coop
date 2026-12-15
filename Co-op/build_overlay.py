@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-14-lookglider'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-15-strap'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -539,7 +539,7 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         cloth_physics(w, t, rp, aamp(rp, f'Actor/ActorLink/{real}.bxml').objects['LinkTarget'], real,
                       own=own_phys, cloth_dir=cloth_dir, keep_support=HAIR_SUPPORT_BONE)
     elif (ARMOR_CLOTH and look_base(name).startswith('Dm_CoopA_Armor_') and
-          look_base(name) not in (HAIR_ACTOR, LOWER_DEFAULT_ACTOR)):
+          look_base(name) not in (HAIR_ACTOR, LOWER_DEFAULT_ACTOR, UPPER_DEFAULT_ACTOR)):
         # (2026-12-02 figures2, user report: Link's cap never moved on partner screens; a Discord player: the Cap of the
         # Sky sticks straight up and back) Long caps, hoods, scarves and capes are Havok cloth on the real armor
         # (Armor_210_Head: Cap of Twilight, Armor_215: Sky, Armor_230: Hero...); the puppet had PhysicsUser Dummy, so
@@ -625,6 +625,7 @@ def horse_body_for(acc):
 
 HAIR_ACTOR = 'Dm_CoopA_Armor_Default_Head'  # (the avatar's hair: Link's bare-head 'armor')
 LOWER_DEFAULT_ACTOR = 'Dm_CoopA_Armor_Default_Lower'  # (the avatar's bare legs/shorts: 'no trousers' armor)
+UPPER_DEFAULT_ACTOR = 'Dm_CoopA_Armor_Default_Upper'  # (the chest strap Belt_B: 'no shirt' armor)
 HAIR_CLOTH = '--no-hair-cloth' not in sys.argv  # (off switch: hair puppet without its cloth sway)
 # (2026-12-04, issue #30) Mod-look hair puppets use the look's own Armor_Default_Head cloth (e.g. Zelda's Ballad:
 # Npc_Zelda_Miko.bphysics/.hkcl for Hair_1_C..Hair_5_C). Off: SAVAGEWIND_COOP_LOOKHAIRCLOTH=0 (use game's cloth).
@@ -3933,6 +3934,12 @@ def main():
     # slot 2 when the partner wears no trousers (SAVAGEWIND_COOP_DEFAULT_LOWER=0 off).
     variants.append((LOWER_DEFAULT_ACTOR, ('Armor_Default', 'Armor_Default_Lower'), 'coop', 'model', 'NPC',
                      'CoopA_Armor_Default_Lower'))
+    # (2026-12-15, play test: the bow strap doesn't appear on the partner's body) Bare Link wears the 'no shirt' armor
+    # Armor_Default_Upper: the chest strap that holds the back weapons (shape Belt_B on Spine_2 / Clavicle_R). The
+    # sender sends "" for no upper armor, so the partner had none. runtime/coop/avatar.inc puts this puppet on slot 1
+    # when the partner wears no upper armor (SAVAGEWIND_COOP_DEFAULT_UPPER=0 off).
+    variants.append((UPPER_DEFAULT_ACTOR, ('Armor_Default', 'Armor_Default_Upper'), 'coop', 'model', 'NPC',
+                     'CoopA_Armor_Default_Upper'))
     # (2026-11-11: the avatar's ears went through the Hylian hood) A head armor folds Link's ears by
     # ArmorHead.EarRotate (degrees x y z; Armor_001_Head: 0 50 0) of its GeneralParamList: runtime/coop/avatar.inc
     # ears_frame turns the avatar's Ear_L / Ear_R bones by it, read from coop_ear_rotate.txt (from the player's files).

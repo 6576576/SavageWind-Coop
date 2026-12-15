@@ -393,6 +393,7 @@ function New-CoopSwmmTargetedLayer([string]$Name, [string]$Dir, [string]$MergedO
         $found++
     }
     if ($found -gt 8) { Write-Host "mods: '$Name': ... $($found - 8) more files" }
+    $script:CoopTargetMissing = $missing.Count
     if ($missing.Count) { Write-Host "mods: '$Name': $($missing.Count) of its $($paths.Count) files are not in SWMM's merged overlay (e.g. $($missing[0]))" }
     if (!$found) { return '' }
     Write-Host "mods: '$Name': only its own $found files are taken from SWMM's merged overlay"
@@ -765,7 +766,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     if ($fromMods.Count) { Write-Host "mods: packages from SWMM's mods folder (none in tmp): $((@($mods | Where-Object { $fromMods.ContainsKey($_.Id) } | ForEach-Object { "$($_.Name) <- $($byMod[$_.Id].Name)" })) -join '; ')" }
     $cache = Join-Path $DataDir 'looks-cache'
     $lookArgs = @(); $worldArgs = @(); $used = @{}
-    $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @(); $targetArgs = @(); $packedLook = $false
+    $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @(); $targetArgs = @(); $targetShort = @(); $packedLook = $false
     foreach ($m in $mods) {
         if (!$byMod.ContainsKey($m.Id)) {
             # (a mod of the same family as one that has a package, e.g. Zelda's standalone and all-in-one: one look is enough)
@@ -827,8 +828,13 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
                 # beside Linkle): SWMM's merged overlay holds them converted. (#89) Only this mod's own files from it.
                 Write-Host "mods: '$($m.Name)' <- $($pk.Name): its files are packed for SWMM (Zstandard); taken from SWMM's merged overlay, where SWMM converted them"
                 $tl = ''
+                $script:CoopTargetMissing = 0
                 if ($env:SAVAGEWIND_COOP_TARGETFALLBACK -ne '0') { $tl = New-CoopSwmmTargetedLayer $m.Name $dir $MergedOverlay $cache }
-                if ($tl) { $targetArgs += @('--world-fallback', $tl); $worldNames += $m.Name; continue }
+                if ($tl) {
+                    $targetArgs += @('--world-fallback', $tl); $worldNames += $m.Name
+                    if ($script:CoopTargetMissing -gt 0) { $targetShort += @{ Name = $m.Name; Layer = $tl; Missing = $script:CoopTargetMissing } }
+                    continue
+                }
                 $skipped += $m.Name
                 continue
             }
@@ -848,6 +854,32 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
             Write-Host "mods: '$($m.Name)' <- $($pk.Name): world mod"
             $worldArgs += @('--world-mod', $dir)
             $worldNames += $m.Name
+        }
+    }
+    # (PACKFALLBACK, 2026-12-15, discussion #15 xmysteriio: Second Wind alone crashed co-op, single player fine) A packed
+    # world mod keeps the files that sit INSIDE the game's packs (Actor/ResidentActors.byml is in Pack/Bootup.pack) as
+    # loose files; SWMM merges them into its merged Pack/*.pack, which the targeted layer leaves out (character mods'
+    # changes ride in those packs). Second Wind: 6023 of its 10078 files dropped, so its other files met stock pack
+    # contents. With no character look among the mods there is nothing to keep out: such a mod comes from SWMM's whole
+    # merged overlay (as a mod without a package). With a character look it stays as before, with a warning.
+    # SAVAGEWIND_COOP_PACKFALLBACK=0: off.
+    if ($targetShort.Count -and $env:SAVAGEWIND_COOP_PACKFALLBACK -ne '0') {
+        if (!$lookArgs.Count) {
+            $drop = @{}
+            foreach ($t in $targetShort) {
+                $drop[$t.Layer] = 1; $skipped += $t.Name
+                $worldNames = @($worldNames | Where-Object { $_ -ne $t.Name })
+                Write-Host "mods: '$($t.Name)': $($t.Missing) of its files sit inside the game's packs; no character mod is on, so SWMM's whole merged overlay is used for it"
+            }
+            $keep = @()
+            for ($i = 0; $i -lt $targetArgs.Count; $i += 2) {
+                if (!$drop.ContainsKey($targetArgs[$i + 1])) { $keep += @($targetArgs[$i], $targetArgs[$i + 1]) }
+            }
+            $targetArgs = $keep
+        } else {
+            foreach ($t in $targetShort) {
+                Write-Host "mods: WARNING: '$($t.Name)': $($t.Missing) of its files (inside the game's packs) are left out because a character mod is on; if co-op does not load, try it without the character mod"
+            }
         }
     }
     # (#69, 2026-12-06) world mods alone (e.g. the HD Texture Pack) are applied as world mods: falling back to the merged

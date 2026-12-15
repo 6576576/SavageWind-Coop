@@ -104,7 +104,7 @@ static uint32_t fx_fixed(int i, uint32_t v) {
     float f;
     memcpy(&f, &v, 4);
     if (i == 3) f = 1.0f;
-    else if (!(isfinite(f) && f > 0.35f && f < 100.0f)) f = 1.7f;
+    else if (!(isfinite(f) && f > (avl.fx_wade ? 0.02f : 0.35f) && f < 100.0f)) f = 1.7f;  // (wading: its own depth)
     memcpy(&v, &f, 4);
     return v;
 }
@@ -253,10 +253,37 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_RIPPLE") ? (getenv("SAVAGEWIND_COOP_RIPPLE") && !strcmp(getenv("SAVAGEWIND_COOP_RIPPLE"), "2") ? 2 : 1) : 0;
     if (rip.actor != a) rip.on = false, rip.actor = a;  // (a new avatar: the old effect went with the old actor)
+    // (WADE, 2026-12-15, GitHub #31 Buzzina: walking in a lake shows no water effects on the partner) Measured
+    // (local/probe_wade.sh): a Link wading 0.49 m deep sends 深さ(Rea) 0.49, but the avatar's own contact code writes 0
+    // there every few frames (it is not in the water by its own collision), so the footstep / move effects pick the
+    // dry-ground variants; and the ring around the legs (our InWater handle, the same effect as swimming, its asset
+    // picked by depth) never ran. While the partner wades: everything below as for swimming, at the sent depth, the
+    // ring at the water surface. SAVAGEWIND_COOP_WADE=0: off.
+    static int wade_on = -1;
+    if (wade_on < 0) wade_on = look_on("SAVAGEWIND_COOP_WADE");
+    float wade_d = 0;
+    if (!swim && wade_on && a && fx_user(a) && astree.active && (astree.rx.flags & COOP_ASTREE_FX) && (astree.rx.fx_mask >> 12 & 1)) {
+        memcpy(&wade_d, &astree.rx.fx[12], 4);
+        if (!(isfinite(wade_d) && wade_d > 0.02f && wade_d < 3.0f)) wade_d = 0;
+    }
+    // (user play test 12:58, "at the edge it doesn't work as well as further in": at the water's edge the sent depth
+    // drops to 0 for a few frames and comes back (9 in/out switches in seconds), and each switch killed and restarted
+    // the ring. Keep the last depth until it has been gone for 0.4 s.)
+    {
+        uint64_t now = plat_now_ns();
+        if (wade_d > 0) avl.fx_wade_last = wade_d, avl.fx_wade_ns = now;
+        else if (!swim && wade_on && avl.fx_wade && now - avl.fx_wade_ns < 400000000ull) wade_d = avl.fx_wade_last;
+    }
+    if (avl.fx_wade != (wade_d > 0)) {
+        LOG("[coop] fx: wade: partner %s the water (%.2f m deep)\n", wade_d > 0 ? "walks in" : "left", wade_d);
+        avl.fx_wade = wade_d > 0;
+        if (rip.on) ripple_stop(c);  // (fired again with the other state's values)
+    }
+    if (wade_d > 0) swim = true;
     if (!on || !swim || !a || !fx_user(a)) {
         if (rip_water_set && a && rip_water_set == a) ST8(a + 0x68f, 0);  // (our in-water mark off again)
         rip_water_set = 0;
-        avl.fx_swim_fix = false;
+        avl.fx_swim_fix = false, avl.fx_wade = false;
         ripple_stop(c);
         return;
     }
@@ -270,7 +297,8 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
         if (wat < 0) wat = look_on("SAVAGEWIND_COOP_RIPPLE_WATER");
         float d;
         memcpy(&d, &astree.rx.fx[12], 4);
-        if (!(isfinite(d) && d > 0.35f && d < 100.0f)) d = 1.7f;
+        if (wade_d > 0) d = wade_d;
+        else if (!(isfinite(d) && d > 0.35f && d < 100.0f)) d = 1.7f;
         if (wat) {
             float wy = RIPF(a + 0x3b4) + d;
             ST8(a + 0x68f, 1);
@@ -472,7 +500,7 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
         }
     }
     if (!mtx_on) return;
-    float ry = m[7] + (dy_src >= 0 ? dy : 0);
+    float ry = m[7] + (dy_src >= 0 ? dy : 0);  // (wading too: our wading Link's ring sits at its feet, offset 0.00)
     float row[12] = {fz, 0, fx, m[3], 0, 1, 0, ry, -fx, 0, fz, m[11]};  // (side = up x fwd = (fz, 0, -fx))
     float one = 1.0f;
     for (int k = 0; k < 3; k++) memcpy((void *)(uintptr_t)(p + 0xb4 + 4 * k), &one, 4);

@@ -304,12 +304,17 @@ static void play_anim_lm(Cpu *c, uint64_t actor, const char *name, int slot, int
 }
 static void play_anim(Cpu *c, uint64_t actor, const char *name, int slot) { play_anim_l(c, actor, name, slot, 0); }
 
-// (layer: the slot's layer, FUN_710149f1f0(as, slot, layer, 1))
+// (layer: the slot's layer, FUN_710149f1f0(as, slot, layer, 1); with 1 the game captures the current pose and fades out of
+// it (FUN_71014bb580 -> FUN_71014bb230(-1) -> the AS's own fade frames); stop_anim_hard (DRAWSTOP, coop/astree.inc): 0, no fade)
+static bool stop_anim_hard;
+// (SNAPHIDE, coop/astree.inc astree_play_all -> coop/avatar.inc gear_frame) a draw / sheathe snapped the avatar's
+// upper body to a new pose this frame
+static bool astree_snapped;
 static void stop_anim_l(Cpu *c, uint64_t actor, int slot, int layer) {
     uint64_t as = LD64(actor + ACTOR_AS);
     if (!as) return;
     Cpu saved = *c;
-    c->x[0] = as; c->x[1] = (uint64_t)slot; c->x[2] = (uint64_t)layer; c->x[3] = 1;
+    c->x[0] = as; c->x[1] = (uint64_t)slot; c->x[2] = (uint64_t)layer; c->x[3] = stop_anim_hard ? 0 : 1;
     guest_call(c, A_STOP_AS);
     *c = saved;
 }
@@ -601,6 +606,8 @@ static struct {
     unsigned cf_last; bool cf_armed; uint8_t cf_seq_was; uint64_t cf_h;  // charge_fx
     uint64_t rp_refire_ns;                                          // ripple_frame
     bool fx_swim_fix;                                               // avatarfx.inc (per avatar, swapped)
+    bool fx_wade;                                                   // avatarfx.inc: the partner wades (WADE)
+    float fx_wade_last; uint64_t fx_wade_ns;                        // avatarfx.inc: last wading depth, when seen
     struct { uint64_t actor; bool swim; unsigned splashes; float vmin; uint64_t vmin_t; int vhold; uint32_t vbits; } af_s;  // avatarfx_frame
     uint16_t st_was_as; uint8_t st_was_seq;                         // steps_frame
     uint16_t sw_was[2]; uint8_t sw_was_seq[2]; int sw_was_anim; uint8_t sw_was_anim_seq;  // swings_frame
@@ -679,6 +686,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/rails.inc"  // (2026-11-21, protocol 94) shrine rail lifts in step: the guest's follow the host's
 
 #include "coop/doors.inc"  // (2026-11-21) house doors the other player opens open here too
+#include "coop/footik.inc"  // (FOOTIK, 2026-12-15) the avatar's feet on the ground of slopes (before multi.inc: swapped per avatar)
 #include "coop/multi.inc"  // (coop-multi) one avatar per extra player (n4: after objects.inc, its bodies are swapped too)
 #include "coop/avatarbolt.inc"  // (AVATARBOLT, #31) a storm strike on our own Link's gear is shared (after multi.inc: dev log)
 #include "coop/looks.inc"  // (coop-looks, protocol 65) tunic colour per player, names above the other players' heads
@@ -793,6 +801,7 @@ void rt_coop_game_frame(void) {
             double rage;
             bool have = coop_net_get_remote(&rs, &rage);
             armor_frame(gc, &rs, have);
+            footik_frame(gc, &rs, have);  // (FOOTIK: the avatar's feet on the ground; after the clothing copies)
             bool weapon_placed = gear_frame(gc, &rs, have);
             fire_torch_frame(gc, &rs, have && rage < 1.0, weapon_placed);
             grip_frame(gc, &rs, have);  // (2026-11-21, HOLDWRIST: after the gear, the wrist follows the weapon)

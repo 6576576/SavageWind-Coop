@@ -320,13 +320,7 @@ static void own_tint_frame(Cpu *c) {
 #define LOOKS_TAG_FADE 45.0f
 #define LOOKS_TAG_HEAD 2.05f  // metres above the avatar's feet
 #define LOOKS_TAG_OCCLUDE_NS 100000000ull  // line-of-sight raycast cadence (~10 Hz per visible player)
-// Game 1.9.0 physics RayCast helpers (found via FUN_7100bd78a0 / camera occlusion FUN_71006055fc)
-#define A_RAY_CTOR         0x7001306b24ull  // (ray, ignore_group, 0xf)
-#define A_RAY_DTOR         0x7001305278ull  // (ray)
-#define A_RAY_LAYERS_WORLD 0x70012164b0ull  // (ray): enables layers 8, 10, 9, 2, 0xc (terrain, ground, trees, objects)
-#define A_RAY_SET_SEG      0x70013054d0ull  // (ray, from[3], to[3])
-#define A_RAY_CAST         0x7001306b80ull  // (ray, 0) -> bool hit
-#define A_RAY_HIT_POS      0x70013060b4ull  // (ray, float out[3])
+// (the physics RayCast helper addresses A_RAY_*: coop/footik.inc, included earlier)
 static uint64_t looks_ray_mem;
 static struct { bool have, occluded; uint64_t next_ns; } looks_occ[COOP_MAX_PLAYERS];
 static unsigned looks_occ_logs;

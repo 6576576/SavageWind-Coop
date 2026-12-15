@@ -1,5 +1,38 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.5 (2026-12-15)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.4 (126): it still connects to 0.6.3.x and 0.6.4, but both
+players should update. The first start rebuilds the co-op files once (a few minutes).
+
+#### New
+- **The partner's feet on slopes (#122)**: on a slope or a rock the partner's feet now stand on the ground (the
+  uphill leg bends, the downhill one stretches, the feet tilt with the ground) instead of one foot floating in the
+  air or sinking in. Measured against your own Link on the same ground.
+- **The partner in shallow water (#31)**: when your partner walks through a lake or a stream, you now see the water
+  around their legs (the ripples and splashes), also at the shallow edge; before, it only showed while they swam.
+
+#### Fixed
+- **The partner drawing and sheathing weapons, more (#122)**: the partner's arm no longer slides from the hip to the
+  back over several frames when they put a weapon away; a draw pressed during a sheathe now plays the same way on
+  your screen (also in the fighting stance and while walking); a partner without a shield no longer makes the shield
+  motion in the fighting stance.
+- **The partner's weapon, shield and bow stay in their hands (#122)**: they used to trail the hand by one frame, which
+  showed as the weapon jumping (up to about a metre) at the start of a draw or a sheathe. The game itself now holds
+  them on the hand.
+- **The partner's Sheikah Slate stays on the hip**: when the partner put a weapon away in the fighting stance, their
+  Slate swung around with the chest; it now stays where it hangs on the hip, and swings with the hips as yours does.
+- **The partner's chest strap**: a partner without a shirt now wears Link's chest strap (the one that holds the
+  weapons on his back), as in single player.
+- **Big world mods packed by SWMM+ (like Second Wind) load in co-op**: the setup left out the parts of the mod that
+  SWMM+ puts inside the game's pack files, and the game crashed while loading (discussion #15). With no character mod
+  on, the mod now comes exactly as SWMM+ built it for single player.
+
+#### Improved
+- **Chinese menus (Simplified and Traditional)**: clearer words for creating and joining a room and for the host and
+  guest, the Direct and Steam connection hints are back, and the newer split-screen, HUD and connection texts are
+  translated. Thanks to h4ji (PR #127).
+
 ## 0.6.4 (2026-12-14)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.3 (126): it still connects to 0.6.3.x, but both players

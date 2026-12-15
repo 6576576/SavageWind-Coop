@@ -860,10 +860,18 @@ static void astree_play_all(Cpu *c, const char *name, int s, int l) {
     if (snap_on < 0) snap_on = look_on("SAVAGEWIND_COOP_DRAWSNAP");
     bool snap = snap_on && name && (starts(name, "WeaponEquip") || starts(name, "CoopEquip") ||
                                     starts(name, "ItemEquipLeft") || starts(name, "GuardEquip"));
+    if (snap && s < 3) astree_snapped = true;  // (SNAPHIDE, gear_frame)
     for (int k = 0; k < ASTREE_TARGETS; k++)
         if (astree.targets[k]) {
-            if (name) play_anim_lm(c, astree.targets[k], name, s, l, !snap);
-            else stop_anim_l(c, astree.targets[k], s, l);
+            if (name) {
+                play_anim_lm(c, astree.targets[k], name, s, l, !snap);
+                if (k && getenv("SAVAGEWIND_COOP_TARGETDIAG")) {  // (dev: does every puppet (hair...) take the AS?)
+                    const char *got = as_layer_name(as_layer_rec(astree.targets[k], s, l));
+                    static unsigned said;
+                    if (strcmp(got, name) && said++ < 60)
+                        LOG("[coop] tree: target %d did not take %s in %d.%d (plays '%s')\n", k, name, s, l, got);
+                }
+            } else stop_anim_l(c, astree.targets[k], s, l);
         }
 }
 
@@ -1233,6 +1241,7 @@ static void astree_horse_aim(Cpu *c, const CoopAsTree *t) {
 // Each frame (game thread, from avatar_frame once the avatar exists): true while the avatar plays the trees.
 // resync: replay every slot on everyone in the same frame (a new armor puppet is ready).
 static bool astree_frame(Cpu *c, bool resync) {
+    stop_anim_hard = false;
     CoopAsTree t;
     double age = 0;
     bool use = false;
@@ -1394,6 +1403,14 @@ static bool astree_frame(Cpu *c, bool resync) {
         if (stanceoff < 0) stanceoff = look_on("SAVAGEWIND_COOP_STANCEOFF");
         const char *upn = t.as[up] && t.as[up] < COOP_AS_NAME_COUNT ? coop_as_names[t.as[up]] : "";
         bool so_up_free = !upn[0] || astree_upper_loop(upn) || starts(upn, "WaitAttention") || starts(upn, "MoveAttention");
+        // (2026-12-14, play test: in the fighting stance without a shield he still does the shield animation;
+        // armcmp2.py over probe_redraw NOSH=1 STANCE=zl: in 1.1 the left hand follows the draw clip (CoopEquipOnNS: the
+        // standing idle arm) instead of the stance, 72-77 cm off; the player keeps WaitAttentionUpper's left arm under the
+        // arm-only 2.0. In 2.0, as sent: 16-25 cm (mostly the player's legs fitting a slope). With a shield 1.1 stays
+        // better (21/23 cm vs 29/33).) A partner without a shield: no STANCEOFF.
+        CoopState so_rs;
+        double so_age;
+        if (so_up_free && coop_net_get_remote(&so_rs, &so_age) && !so_rs.gear[COOP_GEAR_SHIELD].name[0]) so_up_free = false;
         if (stanceoff && t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] != t.as[arm] && so_up_free &&
             !(so_done_as == t.as[arm] && so_done_seq == t.seq[arm])) {
             uint64_t av = astree.targets[0];
@@ -1423,14 +1440,27 @@ static bool astree_frame(Cpu *c, bool resync) {
     // sheathe, when the weapon reaches its back; the sender's AS chose its variant at the start, the avatar's copy
     // reads the input again.) While 0.0 plays one WeaponEquipOn / WeaponEquipOff, an empty Weapon input keeps the last
     // weapon it had in it. SAVAGEWIND_COOP_EQUIPHOLD=0: off.
+    // (EQUIPCUT, 2026-12-14, GitHub #122 FairoxSama: a draw pressed halfway through the sheathe; local/probe_redraw.sh
+    // STANCE=zl W=spear + fcmp.py) In the lock-on stance (and walking) the draw / sheathe plays in 2.0 alone, so the
+    // 0.0 tests here and in EQUIPVARIANT never saw it. A draw that cuts a sheathe starts with the Weapon input already
+    // "": the player's game plays the short 16-frame variant and, when the weapon comes a few frames later, switches
+    // to the 32-frame spear draw; the avatar stayed in the short one (wrist mean 41 cm, ending half a second early).
+    // Now both look at the clip in 0.0 or, as sent, in 2.0. (Carrying the previous clip's weapon over was tried and
+    // is wrong: sometimes the player's own game keeps "" and the short draw for the whole clip.)
+    // SAVAGEWIND_COOP_EQUIPCUT=0: the old way (0.0 only).
     {
-        static int eh_on = -1;
+        static int eh_on = -1, eh_cut = -1;
         static uint16_t eh_as;
         static uint8_t eh_seq, eh_w;
         if (eh_on < 0) eh_on = look_on("SAVAGEWIND_COOP_EQUIPHOLD");
+        if (eh_cut < 0) eh_cut = look_on("SAVAGEWIND_COOP_EQUIPCUT");
         bool eq0 = eh_on && t.as[0] && t.as[0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[0]], "WeaponEquipO");
-        if (!eq0) eh_as = 0;
-        else if (t.as[0] != eh_as || t.seq[0] != eh_seq) eh_as = t.as[0], eh_seq = t.seq[0], eh_w = t.str[0];
+        uint16_t ek = eq0 ? t.as[0] : 0;
+        uint8_t es = eq0 ? t.seq[0] : 0;
+        if (!eq0 && eh_on && eh_cut && eqc_raw && eqc_raw < COOP_AS_NAME_COUNT && starts(coop_as_names[eqc_raw], "WeaponEquipO"))
+            ek = eqc_raw, es = eqc_rawseq;
+        if (!ek) eh_as = 0;
+        else if (ek != eh_as || es != eh_seq) eh_as = ek, eh_seq = es, eh_w = t.str[0];
         else if (t.str[0]) eh_w = t.str[0];
         else if (eh_w) t.str[0] = eh_w;
     }
@@ -1463,6 +1493,7 @@ static bool astree_frame(Cpu *c, bool resync) {
             t.str[0] = held;
         }
     }
+    stop_anim_hard = false;
     astree.rx = t;
     astree.have = 1;
     for (int k = 0; k < ASTREE_TARGETS; k++)
@@ -1483,9 +1514,20 @@ static bool astree_frame(Cpu *c, bool resync) {
         if (ev_on < 0) ev_on = look_on("SAVAGEWIND_COOP_EQUIPVARIANT");
         uint64_t now = plat_now_ns();
         bool eq0 = ev_on && t.as[0] && t.as[0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[0]], "WeaponEquipO");
-        if (eq0 && start[0]) {
-            ev_as = t.as[0], ev_seq = t.seq[0], ev_w = t.str[0], ev_ns = now;
-        } else if (eq0 && t.as[0] == ev_as && t.seq[0] == ev_seq && !ev_w && t.str[0] && now - ev_ns < 250000000ull &&
+        // (EQUIPCUT: also a draw / sheathe that plays only on the arm, 2.0 as sent; STANCEOFF may have moved it to 1.1)
+        static int ev_cut = -1;
+        if (ev_cut < 0) ev_cut = look_on("SAVAGEWIND_COOP_EQUIPCUT");
+        uint16_t ek = eq0 ? t.as[0] : 0;
+        uint8_t es = eq0 ? t.seq[0] : 0;
+        bool kst = eq0 && start[0];
+        if (!eq0 && ev_on && ev_cut && eqc_raw && eqc_raw < COOP_AS_NAME_COUNT && starts(coop_as_names[eqc_raw], "WeaponEquipO")) {
+            ek = eqc_raw, es = eqc_rawseq;
+            for (int i = 0; i < ASTREE_N; i++)
+                if (t.as[i] == ek && t.seq[i] == es && start[i]) kst = true;
+        }
+        if (ek && kst) {
+            ev_as = ek, ev_seq = es, ev_w = t.str[0], ev_ns = now;
+        } else if (ek && ek == ev_as && es == ev_seq && !ev_w && t.str[0] && now - ev_ns < 250000000ull &&
                    t.str[0] < COOP_AS_STRING_COUNT && (!strcmp(coop_as_strings[t.str[0]], "WeaponBow") ||
                    !strcmp(coop_as_strings[t.str[0]], "WeaponSpear") || !strcmp(coop_as_strings[t.str[0]], "WeaponLargeSword"))) {
             ev_w = t.str[0];
@@ -1493,7 +1535,7 @@ static bool astree_frame(Cpu *c, bool resync) {
                 if (t.as[i] == ev_as) start[i] = true;
             LOG("[coop] tree: %s: the weapon (%s) came after its start: started again with it (EQUIPVARIANT)\n",
                 coop_as_names[ev_as], t.str[0] < COOP_AS_STRING_COUNT ? coop_as_strings[t.str[0]] : "?");
-        } else if (!eq0) {
+        } else if (!ek) {
             ev_as = 0;
         }
     }
@@ -1543,9 +1585,14 @@ static bool astree_frame(Cpu *c, bool resync) {
         static int ns_on = -1;
         if (ns_on < 0) ns_on = look_on("SAVAGEWIND_COOP_NOSHIELD");
         const int u0 = 1 * COOP_AS_LAYERS;
-        bool eq1 = t.as[u0] && t.as[u0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[u0]], "WeaponEquipO");
+        // (2026-12-14, #122 FairoxSama + play test: the partner still sheathes a shield he doesn't have at
+        // one timing: in lock-on and when a sheathe cuts a draw the avatar plays the draw / sheathe in 1.1 (1.0 = Wait /
+        // WaitAttention), which NOSHIELD never covered) 1.1 counts too.
+        bool eq1 = false, eqst = false;
+        for (int u = u0; u <= u0 + 1; u++)
+            if (t.as[u] && t.as[u] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[u]], "WeaponEquipO")) eq1 = true, eqst |= start[u];
         if (!eq1 || !ns_on) astree_noshield = false;
-        else if (start[u0]) {
+        else if (eqst) {
             CoopState rs;
             double rs_age;
             astree_noshield = coop_net_get_remote(&rs, &rs_age) && !rs.gear[COOP_GEAR_SHIELD].name[0];
@@ -1569,6 +1616,25 @@ static bool astree_frame(Cpu *c, bool resync) {
         }
     }
     eqc_as = eqc_is ? eqc_raw : 0, eqc_seq = eqc_rawseq;
+    // (DRAWSTOP, 2026-12-14, GitHub #122, FairoxSama's 3rd video "the weapon gets left behind"; local/wcmp.py over the
+    // two-handed probe: on the player the sheathe has the hand at the back from its first frame; on the avatar the hand
+    // slid up from the hip over ~4 frames, the weapon riding in it (sheathe: arm 19 cm, weapon 26 cm / 38 deg off). The
+    // layers the tree stops when a draw / sheathe starts were stopped with the game's fade, which captures the current
+    // pose and blends out of it. In a frame where a draw / sheathe starts, layers now stop with no fade, as the
+    // player's cut does (arm 5 cm, weapon 13 cm / 21 deg). SAVAGEWIND_COOP_DRAWSTOP=0: off.
+    static int drawstop_on = -1;
+    if (drawstop_on < 0) drawstop_on = look_on("SAVAGEWIND_COOP_DRAWSTOP");
+    bool eq_starts = false;
+    for (int i = 0; drawstop_on && i < ASTREE_N; i++)
+        if (start[i] && t.as[i] && i / COOP_AS_LAYERS < 3) {
+            const char *n = coop_as_names[t.as[i]];
+            if (starts(n, "WeaponEquip") || starts(n, "GuardEquip") || starts(n, "ItemEquipLeft")) eq_starts = true;
+        }
+    if (eq_starts) {
+        static unsigned said;
+        if (said++ < 3) LOG("[coop] tree: a draw / sheathe starts: layers stop with no fade (DRAWSTOP)\n");
+    }
+    stop_anim_hard = eq_starts;
     for (int i = 0; i < ASTREE_N; i++) {
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
         if (s == 3 && retface_on) {

@@ -851,8 +851,10 @@ static bool avatar_alive(void) {
 static void avatar_inputs_reset(void);
 static void astree_forget_target(uint64_t actor);
 // Unpublish actor pointers before deleting an actor, or when a game deletion is detected.
+static void wbind_forget(uint64_t actor);
 static void forget_actor(uint64_t actor) {
     if (!actor) return;
+    wbind_forget(actor);  // (WBIND: off the puppet before it or the avatar goes)
     if (avatar.actor == actor) {
         avatar_inputs_reset();
         avatar.actor = 0, avatar.unit = 0, avatar.unit_id = 0;
@@ -1052,6 +1054,14 @@ static bool quiver_rel_said;
 #define QUIVER_POD_DEFAULT 0.258f, -0.953f, -0.157f, -0.020f, 0.962f, 0.268f, -0.047f, -0.010f, 0.087f, -0.139f, 0.986f, 0.120f
 static float quiver_pod_rel[12] = {QUIVER_POD_DEFAULT};
 static bool quiver_pod_said;
+// (SLATEPOD, 2026-12-15, play test: the Sheikah Slate moves wrong when he sheathes in the fighting stance) The
+// Slate on the hip hangs rigidly from Pod_C (SLATETRACE, probe_redraw zl: spread 0.0 cm in Pod_C space; 14-27 cm in
+// Spine_2 / Pod_B / Waist / Skl_Root space). It was sent on the nearest of our bones, Pod_B or Spine_2 (flipping
+// between them), so on the partner's screen it followed the chest or the back holder, not the hip. Now our own Slate's
+// place in Pod_C space is measured (same model for every Link) and the partner's Slate, when not in a hand, goes on
+// the avatar's Pod_C there. No protocol change. SAVAGEWIND_COOP_SLATEPOD=0: as before.
+static float slate_podc_rel[12];
+static bool slate_podc_have;
 // (NOCK, 2026-12-09, GitHub #105 "the arrow is not visible in the hand of the player holding a bow") The nocked arrow
 // is its own actor (NormalArrow, FireArrow...) in Link's right hand while the bow is drawn, never sent. Same way as the
 // quiver: our own nocked arrow is measured in Weapon_R space (nock_rel), and the partner's game puts an arrow puppet
@@ -1167,6 +1177,7 @@ static uint64_t as_layer_time(Cpu *c, uint64_t rec);  // (coop/astree.inc)
 static uint64_t asin_holder(uint64_t actor);
 static uint64_t asin_slot(uint64_t h, int kind);
 static const char *asin_str(uint64_t slot);
+static uint64_t diag_wpn_actor[2];  // (dev, CLIMBTRACE>=2: the weapon in the hand / on the back: 0 own, 1 avatar)
 static void climb_diag(Cpu *c, const char *who, uint64_t actor) {
     static int on = -1;
     static uint64_t until_ns[2];
@@ -1220,6 +1231,12 @@ static void climb_diag(Cpu *c, const char *who, uint64_t actor) {
     for (int b = 0; b < (on >= 2 ? 9 : 6); b++)
         if (bone_matrix(c, actor, bones[b], m))
             n += (size_t)snprintf(line + n, sizeof line - n, " %s %.2f %.2f %.2f", bones[b], m[3] - am[3], m[7] - am[7], m[11] - am[11]);
+    uint64_t wa = on >= 2 ? diag_wpn_actor[w] : 0;
+    if (in_guest(wa) && LD8(wa + PROC_STATE) != 3) {
+        const float *wm = (const float *)(uintptr_t)(wa + ACTOR_MTX);
+        n += (size_t)snprintf(line + n, sizeof line - n, " Wpn %.2f %.2f %.2f ax %.2f %.2f %.2f ay %.2f %.2f %.2f", wm[3] - am[3],
+                              wm[7] - am[7], wm[11] - am[11], wm[0], wm[4], wm[8], wm[1], wm[5], wm[9]);
+    }
     LOG("[coop] climbtrace %s %lld.%03ld%s\n", who, (long long)(ts.tv_sec % 86400), ts.tv_nsec / 1000000, line);
 }
 // (dev, 2026-12-10, #105 draw without a shield) SAVAGEWIND_COOP_ARMDIAG=1: every frame, where the upper body is (in
@@ -1310,6 +1327,20 @@ static int nearest_bone(const float m[12], float *dist) {
         if (d < *dist) *dist = d, best = b;
     }
     return best;
+}
+// (dev NEARLOG, see local_look)
+static uint64_t near_log_pa;
+static int near_log_n;
+static char near_log_buf[2000];
+static bool near_any(const char *n) { (void)n; return true; }
+static void near_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
+    (void)c; (void)ctx;
+    if (a == near_log_pa || !near_log_pa) return;
+    const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX), *p = (const float *)(uintptr_t)(near_log_pa + ACTOR_MTX);
+    float dx = m[3] - p[3], dy = m[7] - p[7], dz = m[11] - p[11], d = sqrtf(dx * dx + dy * dy + dz * dz);
+    size_t l = strlen(near_log_buf);
+    if (d < 1.5f && l < sizeof near_log_buf - 60 && near_log_n++ < 40)
+        snprintf(near_log_buf + l, sizeof near_log_buf - l, " %s(%.2f)", name, d);
 }
 static void gear_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     (void)c; (void)ctx;
@@ -1436,6 +1467,19 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         memset(&quiver_find, 0, sizeof quiver_find);
         quiver_find.best = GEAR_NEAR_M;
         walk_actors(c, gear_name, gear_seen, NULL);
+        // (dev, 2026-12-15, play test: the bow strap does not appear on the partner) SAVAGEWIND_COOP_NEARLOG=1: every 2 s,
+        // every actor within 1.5 m of our Link, to find what the game shows on him (strap, scabbard, pouch...)
+        static int nl = -1;
+        static uint64_t nl_ns;
+        if (nl < 0) nl = getenv("SAVAGEWIND_COOP_NEARLOG") && atoi(getenv("SAVAGEWIND_COOP_NEARLOG")) > 0;
+        if (nl && now >= nl_ns) {
+            nl_ns = now + 2000000000ull;
+            near_log_pa = pa;
+            near_log_n = 0;
+            near_log_buf[0] = 0;
+            walk_actors(c, near_any, near_seen, NULL);
+            LOG("[coop] nearlog:%s\n", near_log_buf);
+        }
         quiver_held = quiver_find;
         nock_held = nock_find;
         memset(&nock_find, 0, sizeof nock_find);
@@ -1483,6 +1527,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
     for (int k = 0; k < COOP_GEAR_COUNT; k++) {
         CoopGear *g = &s->gear[k];
         struct Held *h = &held[k];
+        if (k == COOP_GEAR_WEAPON) diag_wpn_actor[0] = h->name[0] && held_alive(h) ? h->actor : 0;
         if (!h->name[0] || !held_alive(h)) continue;
         if (k == COOP_GEAR_GLIDER && !para) continue;  // (it hangs around hidden otherwise)
         float m[12], d, inv[12];
@@ -1503,6 +1548,14 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         h->bone = b;
         b = back_bone(k, b);
         b = held_arm_bone(k, h->name, b, m);
+        // (SLATESWAY, 2026-12-15, play test: fix the small leftovers) The real Slate swings on the hip (Pod_C moves up to
+        // 15 cm against the hips, by the game's own bone control; the avatar's Pod_C does not), so SLATEPOD placed a
+        // stiffer copy. Sent relative to the hips (ROOT = Skl_Root) instead, the swing arrives as it is: no new packet
+        // field, and older versions place a ROOT item the same way. SAVAGEWIND_COOP_SLATESWAY=0: back to SLATEPOD.
+        static int slatesway = -1;
+        if (slatesway < 0) slatesway = look_on("SAVAGEWIND_COOP_SLATESWAY");
+        if (k == COOP_GEAR_SLATE && slatesway && !hand_bone(b) && b != COOP_BONE_ARM_R && bone_have[COOP_BONE_ROOT])
+            b = COOP_BONE_ROOT;
         if (!mtx_inv(bone_now[b], inv)) continue;
         snprintf(g->name, sizeof g->name, "%s", h->name);
         g->bone = (uint8_t)b;
@@ -1519,6 +1572,40 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
             }
         }
         gear_diag_send(pa, s, k, h->actor, b, m);
+        // (SLATEPOD) our own Slate on the hip: its place in Pod_C space (not while in a hand)
+        if (k == COOP_GEAR_SLATE && !hand_bone(h->bone)) {
+            float pm[12], pi[12], r[12];
+            if (bone_matrix(c, pa, "Pod_C", pm) && mtx_inv(pm, pi)) {
+                mtx_mul(pi, m, r);
+                bool ok = sqrtf(r[3] * r[3] + r[7] * r[7] + r[11] * r[11]) < 0.4f;
+                for (int i = 0; i < 12; i++) ok = ok && isfinite(r[i]) && fabsf(r[i]) < 2.0f;
+                if (ok) {
+                    if (!slate_podc_have)
+                        LOG("[coop] look: our Slate in Pod_C: %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f, %.3f %.3f %.3f %.3f (SLATEPOD)\n",
+                            r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11]);
+                    memcpy(slate_podc_rel, r, sizeof r), slate_podc_have = true;
+                }
+            }
+        }
+        // (dev, 2026-12-15, play test: the Slate moves wrong when he sheathes in the fighting stance)
+        // SAVAGEWIND_COOP_SLATETRACE=1: every 2 frames the Slate's place in each candidate bone's space and the bone it
+        // is sent on: the bone it really hangs from keeps a constant place while the body moves
+        static int st = -1;
+        static unsigned sn, ssaid;
+        if (st < 0) st = getenv("SAVAGEWIND_COOP_SLATETRACE") && atoi(getenv("SAVAGEWIND_COOP_SLATETRACE")) > 0;
+        if (st && k == COOP_GEAR_SLATE && sn++ % 2 == 0 && ssaid++ < 3000) {
+            static const char *const cb[] = {"Spine_2", "Spine_1", "Skl_Root", "Waist", "Pod_B", "Pod_C", "Leg_1_L", "Leg_1_R"};
+            char sl[1000];
+            int n = snprintf(sl, sizeof sl, "[coop] slatetrace: sent %s d %.3f |", coop_bone_name[b], d);
+            for (size_t j = 0; j < sizeof cb / sizeof cb[0] && n < (int)sizeof sl - 80; j++) {
+                float bm[12], bi[12], q[12];
+                if (!bone_matrix(c, pa, cb[j], bm) || !mtx_inv(bm, bi)) continue;
+                mtx_mul(bi, m, q);
+                n += snprintf(sl + n, sizeof sl - n, " %s %.3f %.3f %.3f x %.2f %.2f %.2f", cb[j], q[3], q[7], q[11], q[0], q[4], q[8]);
+            }
+            snprintf(sl + n, sizeof sl - n, " | %s / %s", as_layer_name(as_layer_rec(pa, 1, 0)), as_layer_name(as_layer_rec(pa, 2, 0)));
+            LOG("%s\n", sl);
+        }
     }
     // (QUIVERPOD) our own quiver's place in Pod_B space: the bone it hangs from
     if (quiver_held.name[0] && held_alive(&quiver_held) && bone_have[COOP_BONE_POD_B]) {
@@ -1941,6 +2028,221 @@ static bool hold_grip_on(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HOLDGRIP") && !strcmp(getenv("SAVAGEWIND_COOP_HOLDGRIP"), "0"));
     return on;
+}
+// (WBIND, dev probe 2026-12-14, #122 weapon one frame behind the hand) The game's own
+// ModelBindInfo (actor+0x4d0, class 0xa0 bytes, ctor 0x7001096f68) poses a bound actor on a bone of another actor in
+// that actor's calc (0x7001525f3c from calc stage 2), after the target's own stage 1. SAVAGEWIND_COOP_WBIND=1: the
+// weapon puppet is bound to the avatar's Weapon_R with offset = inv(Weapon_R) * the place gear_world gives (rewritten
+// every frame), and the mod stops writing its matrix; 2: also setConnectedCalcParent(puppet, avatar). Logs how far
+// the game's result is from this frame's and last frame's hand.
+// (2026-12-15) Mode 4 is the default: probe_redraw lsword, 186 frames with the hand moving: the weapon 0.000 m from
+// this frame's hand on every one (the connect makes the game run the avatar's calc before the puppet's), FATAL 0.
+// SAVAGEWIND_COOP_WBIND=0: off (the mod places the weapon, one frame behind the hand, as before). Setting the variable
+// at all turns on the dev measurement and calc-order log lines.
+static int wbind_mode(void) {
+    static int m = -1;
+    if (m < 0) { const char *e = getenv("SAVAGEWIND_COOP_WBIND"); m = e && *e ? atoi(e) : 4; }
+    return m;
+}
+static bool wbind_dev(void) {
+    static int d = -1;
+    if (d < 0) d = getenv("SAVAGEWIND_COOP_WBIND") && *getenv("SAVAGEWIND_COOP_WBIND");
+    return d;
+}
+// One per hand item: COOP_GEAR_WEAPON / _SHIELD / _BOW (per avatar: multi.inc MULTI_SWAP wbinds). The code below works
+// on `wbind` = the slot selected by wbind_use().
+struct WBind { uint64_t mem, actor; bool connected; float off[12], prev_off[12], prev_bone[12]; bool have_prev; unsigned n; };
+static struct WBind wbinds[3];
+static int wb_slot;
+#define wbind (wbinds[wb_slot])
+static const char *const wbind_item[3] = {"weapon", "shield", "bow"};
+// (WBIND order log, re_weapon_bind.md 7d) the game's calc jobs of the avatar (a) and the weapon puppet (p), in the order
+// the worker threads ran them: 1 = stage 1 start, 3 = stage 1 end (its model calc done), 2 / 4 = stage 2 start / end
+// (enemies.inc thaw_job0 / stasisfoe_ai_job). Mode 5 (fallback, section 5/7c): no game bind; in the puppet's own stage 2
+// (before the game pushes its matrix into the model) the mod places it on the avatar's Weapon_R as read right then.
+static volatile uint64_t wb_pup;  // (the held weapon puppet this frame, 0 = none)
+static volatile uint64_t wb_pups[3];  // (dev order log: the bound shield / bow puppets too)
+static unsigned wb_frame_no;  // (gear_frame count: the order string is built once a frame)
+static volatile uint32_t wb_ord_idx;
+static struct { uint8_t stage, who; } wb_ord[256];
+static uint64_t wb5_mem;  // (mode 5: the bone read's buffer, used only from the puppet's stage 2)
+static float wb5_off[12];
+static volatile uint32_t wb5_placed, wb5_ready, wb5_early;
+static void wbind_job_note(uint64_t a, int stage) {
+    if (!a || !wbind_dev()) return;
+    int who = a == avatar.actor ? 'a' : a == wb_pup ? 'p' : a == wb_pups[1] ? 's' : a == wb_pups[2] ? 'b' : 0;
+    if (!who) return;
+    uint32_t i = __atomic_fetch_add(&wb_ord_idx, 1, __ATOMIC_RELAXED);
+    wb_ord[i & 255].stage = (uint8_t)stage, wb_ord[i & 255].who = (uint8_t)who;
+}
+// (mode 5, from the puppet's stage 2 on a worker thread: its own buffer, never the shared bone_mem)
+static void wbind5_place(Cpu *c, uint64_t pup) {
+    uint64_t av = avatar.actor;
+    if (wbind_mode() != 5 || !pup || pup != wb_pup || !wb5_mem || !in_guest(av) || !LD64(av + 0x4e0)) return;
+    if ((LD8(av + 0x685) >> (LD32(0x7001e93910ull) & 7)) & 1) wb5_ready++;
+    else wb5_early++;
+    ST64(wb5_mem, LD64(A_SAFESTRING_VT_SLOT) + 0x10);
+    ST64(wb5_mem + 8, wb5_mem + 0x40);
+    Cpu saved = *c;
+    c->x[0] = av; c->x[1] = wb5_mem + 0x80; c->x[2] = wb5_mem;
+    guest_call(c, A_BONE_MTX);
+    bool ok = c->x[0] & 1;
+    *c = saved;
+    float b[12], m[12];
+    if (!ok) return;
+    memcpy(b, (void *)(uintptr_t)(wb5_mem + 0x80), sizeof b);
+    for (int k = 0; k < 12; k++) if (!isfinite(b[k]) || fabsf(b[k]) > 100000.0f) return;
+    mtx_mul(b, wb5_off, m);
+    memcpy((void *)(uintptr_t)(pup + ACTOR_MTX), m, sizeof m);
+    memcpy((void *)(uintptr_t)(pup + ACTOR_MTX2), m, sizeof m);
+    wb5_placed++;
+}
+static bool wbind_code_ok(void) {
+    static int ok = -1;
+    if (ok < 0) {
+        ok = LD32(0x7001096f68ull) == 0xa9be7bfd && LD32(0x7001517e60ull) == 0xd10503ff &&
+             LD32(0x7001516488ull) == 0xa9bc7bfd && LD32(0x7001525f3cull) == 0xd10243ff;
+        LOG("[coop] wbind: game code %s\n", ok ? "as expected" : "differs: off");
+    }
+    return ok;
+}
+// Undo the bind (re_weapon_bind.md section 4): the weapon goes to the back / hip, the puppet or the avatar is about to
+// be deleted (forget_actor), or another puppet takes its place. A puppet the game already deleted is only forgotten.
+static void wbind_release(Cpu *c, const char *why) {
+    uint64_t pup = wbind.actor;
+    if (!pup) return;
+    wbind.actor = 0, wbind.have_prev = false, wb_pups[wb_slot] = 0;
+    if (!wb_slot) wb_pup = 0;
+    bool live = c && in_guest(pup) && LD8(pup + PROC_STATE) != 3;
+    if (live && wbind_mode() != 5 && wbind.mem && LD64(pup + 0x4d0) == wbind.mem) ST64(pup + 0x4d0, 0);
+    if (c && wbind.mem && wbind_mode() != 5) {
+        Cpu saved = *c;
+        c->x[0] = wbind.mem + 8;
+        guest_call(c, 0x7001517f8cull);  // (ActorLink reset)
+        *c = saved;
+        if (live && wbind.connected) {
+            c->x[0] = pup, c->x[1] = 1;
+            guest_call(c, 0x700151656cull);  // (resetConnectedCalcParent)
+            *c = saved;
+        }
+    }
+    wbind.connected = false;
+    static unsigned said;
+    if (said++ < 40 || wbind_dev())
+        LOG("[coop] wbind: %s puppet %llx unbound (%s%s)\n", wbind_item[wb_slot], (unsigned long long)pup, why, live ? "" : ", already gone");
+}
+static void wbind_forget(uint64_t actor) {
+    int keep = wb_slot;
+    for (wb_slot = 0; wb_slot < 3; wb_slot++)
+        if (wbind.actor && (actor == wbind.actor || actor == avatar.actor))
+            wbind_release(kernel_current_cpu(), actor == wbind.actor ? "puppet deleted" : "avatar deleted");
+    wb_slot = keep;
+}
+// Before placing the weapon puppet (p) this frame: measure last frame, then (re)bind. true = bound: do not write its matrix.
+static bool wbind_left_on(void) {  // (2026-12-15) the shield and the bow in the left hand too. SAVAGEWIND_COOP_WBINDLEFT=0: off
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_WBINDLEFT");
+    return on;
+}
+static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bool held, const char *bone) {
+    if (!wbind_mode() || !pup || !avatar.actor || slot < 0 || slot > 2 || !wbind_code_ok()) return false;
+    wb_slot = slot;
+    if (slot && (wbind_mode() == 5 || !wbind_left_on())) held = false;  // (mode 5: the weapon only)
+    if (!held) {  // (on the back / hip: unbound, placed by the mod)
+        if (!slot) wb_pup = 0;
+        wb_pups[slot] = 0;
+        if (wbind.actor) wbind_release(c, wbind.actor == pup ? "not in the hand" : "another item");
+        return false;
+    }
+    if (!slot) wb_pup = pup;
+    wb_pups[slot] = pup;
+    // (order of last frame's calc jobs, oldest first: e.g. "a1 a3 p2 p4" = the avatar's stage 1 ended before the puppet's
+    // stage 2; s = shield, b = bow)
+    static uint32_t ord_seen;
+    static char ord[200];
+    static unsigned ord_frame;
+    if (ord_frame != wb_frame_no) {
+        ord_frame = wb_frame_no, ord[0] = 0;
+        uint32_t ord_now = __atomic_load_n(&wb_ord_idx, __ATOMIC_RELAXED);
+        if (ord_now - ord_seen > 32) ord_seen = ord_now - 32;
+        for (int k = 0; ord_seen != ord_now && k < (int)sizeof ord - 8; ord_seen++)
+            k += snprintf(ord + k, sizeof ord - k, "%c%d ", wb_ord[ord_seen & 255].who, wb_ord[ord_seen & 255].stage);
+    }
+    float b[12], braw[12] = {0}, inv[12];
+    if (wbind_dev() && !bone_matrix(c, avatar.actor, bone, braw)) return false;
+    if (wbind_dev() && wbind.actor == pup && wbind.have_prev) {  // (measure: what the game posed last frame vs the hand it was drawn with)
+        const float *P = (const float *)(uintptr_t)(pup + ACTOR_MTX);
+        float e[12], ep[12];
+        mtx_mul(braw, wbind.prev_off, e), mtx_mul(wbind.prev_bone, wbind.prev_off, ep);
+        float d = sqrtf((P[3] - e[3]) * (P[3] - e[3]) + (P[7] - e[7]) * (P[7] - e[7]) + (P[11] - e[11]) * (P[11] - e[11]));
+        float dp = sqrtf((P[3] - ep[3]) * (P[3] - ep[3]) + (P[7] - ep[7]) * (P[7] - ep[7]) + (P[11] - ep[11]) * (P[11] - ep[11]));
+        float mv = sqrtf((braw[3] - wbind.prev_bone[3]) * (braw[3] - wbind.prev_bone[3]) + (braw[7] - wbind.prev_bone[7]) * (braw[7] - wbind.prev_bone[7]) +
+                         (braw[11] - wbind.prev_bone[11]) * (braw[11] - wbind.prev_bone[11]));
+        if (wbind.n++ < 4000 && (mv > 0.05f || !(wbind.n % 30)))
+            LOG("[coop] wbind: %s: hand moved %.3f m; weapon vs this hand %.3f m, vs last frame's hand %.3f m (bone %d, av 685 %x 64 %x, pup 685 %x 518 %x 64 %x 88 %llx, ctr %u; m5 %u placed %u ready %u early; jobs %s)\n",
+                wbind_item[slot], mv, d, dp, wbind.mem ? (int)(int16_t)LD16(wbind.mem + 0x62) : -2, LD8(avatar.actor + 0x685),
+                LD32(avatar.actor + 0x64), LD8(pup + 0x685), LD8(pup + 0x518), LD32(pup + 0x64),
+                (unsigned long long)LD64(pup + 0x88), LD32(0x7001e93910ull), wb5_placed, wb5_ready, wb5_early, ord);
+    }
+    if (wbind_mode() == 5) {  // (fallback: no game bind; the stage 2 hook places it, enemies.inc stasisfoe_ai_job)
+        if (!wb5_mem && (wb5_mem = (uint64_t)(uintptr_t)hle_alloc(0x100)))
+            memcpy((void *)(uintptr_t)(wb5_mem + 0x40), "Weapon_R", 9);  // (the bone name, read by wbind5_place)
+        if (!wb5_mem) return false;
+        if (wbind.actor != pup) {
+            wbind.actor = pup, wbind.have_prev = false;
+            LOG("[coop] wbind: weapon puppet %llx placed in its own calc (mode 5)\n", (unsigned long long)pup);
+        }
+        if (!avatar_bone_now(c, "Weapon_R", b) || !mtx_inv(b, inv)) return true;
+        mtx_mul(inv, want, wbind.off);
+        memcpy(wb5_off, wbind.off, sizeof wb5_off);
+        memcpy(wbind.prev_off, wbind.off, sizeof wbind.off), memcpy(wbind.prev_bone, braw, sizeof braw);
+        wbind.have_prev = true;
+        return true;
+    }
+    if (wbind.actor && wbind.actor != pup) wbind_release(c, "another item");
+    if (wbind.actor != pup) {  // (new puppet: build the bind)
+        if (LD32(pup + 0x520) & 0x20) { LOG("[coop] wbind: puppet owns a bind: off\n"); return false; }
+        if (!wbind.mem) wbind.mem = (uint64_t)(uintptr_t)hle_alloc(0x100);
+        Cpu saved = *c;
+        memset((void *)(uintptr_t)wbind.mem, 0, 0x100);
+        c->x[0] = wbind.mem;
+        guest_call(c, 0x7001096f68ull);
+        *c = saved;
+        if (LD64(wbind.mem) != 0x7001d1cab8ull) { LOG("[coop] wbind: ctor vptr %llx: off\n", (unsigned long long)LD64(wbind.mem)); return false; }
+        snprintf((char *)(uintptr_t)(wbind.mem + 0xc0), 16, "%s", bone);
+        ST64(wbind.mem + 0x28, wbind.mem + 0xc0);
+        ST32(wbind.mem + 0x60, 0xffffffffu);
+        ST8(wbind.mem + 0x18, 0);
+        ST32(wbind.mem + 0x98, 2);
+        c->x[0] = wbind.mem + 8, c->x[1] = avatar.actor, c->x[2] = 0;
+        guest_call(c, 0x7001517e60ull);
+        bool linked = c->x[0] & 1;
+        *c = saved;
+        if (!linked) { LOG("[coop] wbind: link to the avatar refused: off\n"); return false; }
+        uint64_t conn = 0;
+        // (mode 3/4, re_weapon_bind.md section 7: the bind's calc only reads the avatar when the requester is the avatar
+        // (bind+0x20) or the puppet's calc parent; 4 = both)
+        if (wbind_mode() >= 3) ST64(wbind.mem + 0x20, avatar.actor);
+        if (wbind_mode() == 2 || wbind_mode() == 4) {
+            c->x[0] = pup, c->x[1] = avatar.actor, c->x[2] = 0;
+            guest_call(c, 0x7001516488ull);
+            conn = c->x[0];
+            *c = saved;
+            wbind.connected = true;
+        }
+        ST64(pup + 0x4d0, wbind.mem);
+        wbind.actor = pup, wbind.have_prev = false;
+        static unsigned said;
+        if (said++ < 40 || wbind_dev())
+            LOG("[coop] wbind: %s puppet %llx bound to the avatar's %s (mode %d, connect %llx, 518 %x, model %llx)\n",
+            wbind_item[slot], (unsigned long long)pup, bone, wbind_mode(), (unsigned long long)conn, LD8(pup + 0x518), (unsigned long long)LD64(pup + 0x578));
+    }
+    if (!avatar_bone_now(c, bone, b) || !mtx_inv(b, inv)) return true;
+    mtx_mul(inv, want, wbind.off);
+    memcpy((void *)(uintptr_t)(wbind.mem + 0x68), wbind.off, sizeof wbind.off);
+    memcpy(wbind.prev_off, wbind.off, sizeof wbind.off), memcpy(wbind.prev_bone, braw, sizeof braw);
+    wbind.have_prev = true;
+    return true;
 }
 static bool gear_world(Cpu *c, const CoopGear *g, float m[12]) {
     float b[12], h[12];
@@ -2945,7 +3247,9 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     if (on < 0) on = look_on("SAVAGEWIND_COOP_SWORD");
     bool av = avatar.actor && avatar_alive();
     bool weapon_placed = false;
+    wb_frame_no++;
     held_items_frame(c, rs, on && av && have);
+    diag_wpn_actor[1] = gear_pup[COOP_GEAR_WEAPON].actor;
     if (av) pod_diag(c, "avatar", avatar.actor);
     for (int k = 0; k < COOP_GEAR_COUNT; k++) {
         struct Pup *p = &gear_pup[k];
@@ -2974,14 +3278,55 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         }
         float m[12];
         if (!gear_world(c, g, m)) continue;
-        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);
-        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), m, sizeof m);
+        // (SLATEPOD, see slate_podc_rel) the partner's Slate on the hip: on the avatar's Pod_C where ours hangs
+        static int slatepod = -1;
+        if (slatepod < 0) slatepod = look_on("SAVAGEWIND_COOP_SLATEPOD");
+        if (k == COOP_GEAR_SLATE && slatepod && slate_podc_have && g->bone != COOP_BONE_ROOT && g->bone != COOP_BONE_WEAPON_R &&
+            g->bone != COOP_BONE_WEAPON_L && g->bone != COOP_BONE_ARM_R) {
+            float pc[12];
+            if (avatar_bone_now(c, "Pod_C", pc)) mtx_mul(pc, slate_podc_rel, m);
+            static int st = -1;
+            static unsigned sn, ssaid;
+            if (st < 0) st = getenv("SAVAGEWIND_COOP_SLATETRACE") && atoi(getenv("SAVAGEWIND_COOP_SLATETRACE")) > 0;
+            float wb[12], wi[12], r[12], rb[12], ri[12], r2[12];
+            if (st && sn++ % 2 == 0 && ssaid++ < 3000 && avatar_bone_now(c, "Waist", wb) && mtx_inv(wb, wi) &&
+                avatar_bone_now(c, "Skl_Root", rb) && mtx_inv(rb, ri)) {
+                mtx_mul(wi, m, r);
+                mtx_mul(ri, m, r2);
+                LOG("[coop] slatepup: Waist %.3f %.3f %.3f x %.2f %.2f %.2f Skl_Root %.3f %.3f %.3f x %.2f %.2f %.2f\n", r[3], r[7],
+                    r[11], r[0], r[4], r[8], r2[3], r2[7], r2[11], r2[0], r2[4], r2[8]);
+            }
+        }
+        // (SNAPHIDE, 2026-12-14, #122 FairoxSama "the arm teleports, the weapon gets left behind", the user's frame-by-frame
+        // screenshot: the first frame of a sheathe shows the avatar's hand behind the shoulder and the sword still at the
+        // hip. The gear goes where the avatar's bones were at the last model update; the game poses the skeleton after
+        // this, so a held item is always one frame behind the hand, which shows only when the pose jumps: a draw / sheathe
+        // snaps it (DRAWSNAP; wcmp: 96 cm / 126 deg on that frame). The model cannot be parented to the hand (coop.c
+        // A_MODEL_SET_PARENT hung the game).) In the frame of such a snap an item held in a hand is parked under the
+        // avatar for that one frame. SAVAGEWIND_COOP_SNAPHIDE=0: off. (2026-12-15: the weapon, shield and bow in a hand are now posed by
+        // the game itself on the hand bone (WBIND) and skip this; it still covers an item the bind refused.)
+        static int snaphide = -1;
+        if (snaphide < 0) snaphide = look_on("SAVAGEWIND_COOP_SNAPHIDE");
+        bool in_hand = g->bone == COOP_BONE_WEAPON_R || g->bone == COOP_BONE_ARM_R || g->bone == COOP_BONE_WEAPON_L;
+        bool wbound = k <= COOP_GEAR_BOW &&
+                      wbind_frame(c, k, p->actor, m, in_hand, g->bone == COOP_BONE_WEAPON_L ? "Weapon_L" : "Weapon_R");
+        if (!wbound && snaphide && astree_snapped &&
+            (g->bone == COOP_BONE_WEAPON_R || g->bone == COOP_BONE_WEAPON_L || g->bone == COOP_BONE_ARM_R)) {
+            static unsigned said;
+            if (said++ < 3) LOG("[coop] look: %s hidden for the frame the pose snaps (SNAPHIDE)\n", g->name);
+            m[7] -= 40;
+        }
+        if (!wbound) {  // (a bound item: the game poses it on the hand, WBIND)
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), m, sizeof m);
+        }
         if (k == COOP_GEAR_WEAPON) weapon_placed = true;
         gear_diag_recv(c, rs, k, g);  // (dev, SAVAGEWIND_COOP_AIMDIAG=1)
         if (k == COOP_GEAR_BOW) gear_bow_pose(c, rs, g, p);
         if (k == COOP_GEAR_WEAPON) gear_chem_pose(c, g, p);
         if (k == COOP_GEAR_GLIDER) glider_trail(p->actor, true), glider_tail_key(c, p, true), xprobe_frame(p->actor);
     }
+    astree_snapped = false;  // (SNAPHIDE: one frame)
     // (HOLDUPPER, coop/astree.inc astree_upper_weight) the partner holds a weapon or a bow in a hand
     upper_hold_in_hand = have && ((rs->gear[COOP_GEAR_WEAPON].name[0] && (rs->gear[COOP_GEAR_WEAPON].bone == COOP_BONE_WEAPON_R ||
                                    rs->gear[COOP_GEAR_WEAPON].bone == COOP_BONE_ARM_R)) ||
@@ -3116,6 +3461,16 @@ static bool hair_on(void) {
 // slot gets Dm_CoopA/M_Armor_Default_Lower; outfit_apply hides G_Lower on Link's body so plain Link has no doubled
 // legs/underwear. SAVAGEWIND_COOP_DEFAULT_LOWER=0: off.
 #define DEFAULT_LOWER_ARMOR "Armor_Default_Lower"
+// (2026-12-15, play test: when the partner has a bow, the bow strap doesn't appear on Link's body) Bare Link wears the
+// "no shirt" armor Armor_Default_Upper: the chest strap that holds the back weapons (shape Belt_B on Spine_2 /
+// Clavicle_R; NEARLOG: the game keeps it on with or without weapons). An empty upper slot gets
+// Dm_CoopA/M_Armor_Default_Upper (build_overlay.py). SAVAGEWIND_COOP_DEFAULT_UPPER=0: off.
+#define DEFAULT_UPPER_ARMOR "Armor_Default_Upper"
+static bool default_upper_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_DEFAULT_UPPER");
+    return on;
+}
 static bool default_lower_on(void) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_DEFAULT_LOWER");
@@ -3335,6 +3690,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
         if (on && av && have) armor_puppet(rs->armor[i], want);
         if (i == 0 && on && av && have && !rs->armor[0][0] && hair_on()) armor_puppet(HAIR_ARMOR, want);
         if (i == 2 && on && av && have && !rs->armor[2][0] && default_lower_on()) armor_puppet(DEFAULT_LOWER_ARMOR, want);
+        if (i == 1 && on && av && have && !rs->armor[1][0] && default_upper_on()) armor_puppet(DEFAULT_UPPER_ARMOR, want);
         bool had = p->actor != 0;
         if (!pup_need(c, p, want)) {
             if (had) changed = true;
@@ -3358,6 +3714,23 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
         }
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), 48);
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX2), 48);
+        // (dev, 2026-12-15 play test: maybe his lower body is also getting moved) SAVAGEWIND_COOP_LOWERCMP=1: every 6
+        // frames, slots 1/2 puppet bones vs the avatar body's same bones in world space (should be ~0)
+        static int lc = -1;
+        static unsigned lcn;
+        if (lc < 0) { const char *e = getenv("SAVAGEWIND_COOP_LOWERCMP"); lc = e && *e == '1'; }
+        if (lc && i >= 1 && p->frames >= 6 && !(++lcn % 12) && lcn < 60000) {
+            static const char *const bn[] = {"Skl_Root", "Waist", "Spine_2", "Knee_L", "Ankle_R"};
+            char buf[300]; size_t n = 0;
+            for (int j = 0; j < 5; j++) {
+                float a[12], q[12];
+                if (bone_matrix(c, p->actor, bn[j], q) && avatar_bone_now(c, bn[j], a))
+                    n += (size_t)snprintf(buf + n, sizeof buf - n, " %s %.3f", bn[j],
+                                          sqrtf((a[3]-q[3])*(a[3]-q[3]) + (a[7]-q[7])*(a[7]-q[7]) + (a[11]-q[11])*(a[11]-q[11])));
+            }
+            buf[n] = 0;
+            LOG("[coop] lowercmp: slot %d %s:%s\n", i, p->name, buf);
+        }
     }
     if (av && changed) outfit_apply(c);
     // (dev, 2026-12-10 #104 hair when exhausted) SAVAGEWIND_COOP_HEADCMP=1: every 6 frames, the Head bone of the

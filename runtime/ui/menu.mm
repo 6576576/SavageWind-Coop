@@ -3921,15 +3921,16 @@ static void act_overlay_draw(ImGuiIO &io, float scale) {
     ImGui::SetNextWindowBgAlpha(0.7f);
     ImGui::Begin("##actlog", NULL, fl);
     ImGui::SetWindowFontScale(0.72f);
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "Actions the game asks for (also in the log)");
-    if (!n) ImGui::TextDisabled("press something");
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s",
+                       tr("Actions the game asks for (also in the log)"));
+    if (!n) ImGui::TextDisabled("%s", tr("press something"));
     for (int i = 0; i < n; i++) {
         const ActLogRow &r = rows[i];
         float age = (float)(now - r.last_ms) / 1000.f;
         ImVec4 c = r.holding || age < 1.5f ? ImVec4(1, 0.9f, 0.35f, 1) : age < 8 ? ImVec4(0.92f, 0.92f, 0.92f, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1);
         const char *nm = act_name(r.id);
-        ImGui::TextColored(c, "%2d  %s   pressed x%u   held x%u%s", r.id, nm ? nm : "?", r.pressed, r.held,
-                           r.holding ? "   [HELD]" : "");
+        ImGui::TextColored(c, tr("%2d  %s   pressed x%u   held x%u%s"), r.id, nm ? nm : "?", r.pressed, r.held,
+                           r.holding ? tr("   [HELD]") : "");
     }
     ImGui::End();
     // the latest, big, fading over 1.5 s; one line per action pressed in that time
@@ -3944,7 +3945,8 @@ static void act_overlay_draw(ImGuiIO &io, float scale) {
         if (age >= 1.5f && !rows[i].holding) continue;
         float a = rows[i].holding ? 1.f : 1.f - age / 1.5f;
         const char *nm = act_name(rows[i].id);
-        ImGui::TextColored(ImVec4(1, 0.9f, 0.35f, a), "%d%s%s%s", rows[i].id, nm ? " " : "", nm ? nm : "", rows[i].holding ? "  (held)" : "");
+        ImGui::TextColored(ImVec4(1, 0.9f, 0.35f, a), "%d%s%s%s", rows[i].id, nm ? " " : "", nm ? nm : "",
+                           rows[i].holding ? tr("  (held)") : "");
         shown++;
     }
     ImGui::PopFont();

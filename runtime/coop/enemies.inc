@@ -1232,9 +1232,20 @@ static volatile int thaw_mask = (1 << THAW_JOBS) - 1;  // all six; SAVAGEWIND_CO
 static volatile uint64_t thaw_dev_actor;  // `coop thaw <actor> <mask>` (dev test)
 static bool enemy_thawed(uint64_t a);
 // While the local reticle is on a follower, confine our freeze bit to its AI job.
+static bool stasisfoe_hook_on;  // (the Stasis part of this hook; WBIND alone installs it too)
+static void stasisfoe_ai_body(Cpu *c);
 static void stasisfoe_ai_job(Cpu *c) {
     uint64_t a = c->x[0];
-    if (stasisfoe_aim_actor(a) && enemy_thawed(a) && !(LD8(a + ENEMY_FLAGS) & ENEMY_SKIP_AI)) {
+    if (!wbind_dev() && wbind_mode() != 5) { stasisfoe_ai_body(c); return; }
+    wbind_job_note(a, 2);  // (dev WBIND: order log; mode 5 places the weapon puppet before the game pushes its matrix)
+    wbind5_place(c, a);
+    c->x[0] = a;
+    stasisfoe_ai_body(c);
+    wbind_job_note(a, 4);
+}
+static void stasisfoe_ai_body(Cpu *c) {
+    uint64_t a = c->x[0];
+    if (stasisfoe_hook_on && stasisfoe_aim_actor(a) && enemy_thawed(a) && !(LD8(a + ENEMY_FLAGS) & ENEMY_SKIP_AI)) {
         ST8(a + ENEMY_FLAGS, LD8(a + ENEMY_FLAGS) | ENEMY_SKIP_AI);
         stasisfoe_ai_orig(c);
         ST8(a + ENEMY_FLAGS, LD8(a + ENEMY_FLAGS) & ~ENEMY_SKIP_AI);
@@ -1271,7 +1282,12 @@ static void thaw_call(Cpu *c, int i) {
         thaw_orig[i](c);
     }
 }
-static void thaw_job0(Cpu *c) { thaw_call(c, 0); }
+static void thaw_job0(Cpu *c) {
+    uint64_t a = c->x[0];
+    wbind_job_note(a, 1);
+    thaw_call(c, 0);
+    wbind_job_note(a, 3);
+}
 static void thaw_job1(Cpu *c) { thaw_call(c, 1); }
 static void thaw_job2(Cpu *c) { thaw_call(c, 2); }
 static void thaw_job3(Cpu *c) { thaw_call(c, 3); }
@@ -1306,8 +1322,9 @@ void coop_hooks_init(void) {
         if (!(thaw_orig[i] = dispatch_lookup(thaw_jobs[i]))) { LOG("[coop] thaw: job %llx not found, off\n",
                                                                     (unsigned long long)thaw_jobs[i]); return; }
     for (int i = 0; i < THAW_JOBS; i++) hle_override(thaw_jobs[i], wraps[i], "coop thaw job");
-    if (look_on("SAVAGEWIND_COOP_STASISFOLLOW") && look_on("SAVAGEWIND_COOP_STASISFOE") &&
-        look_on("SAVAGEWIND_COOP_STASIS") && (stasisfoe_ai_orig = dispatch_lookup(0x700151f9d4ull)))
+    stasisfoe_hook_on = look_on("SAVAGEWIND_COOP_STASISFOLLOW") && look_on("SAVAGEWIND_COOP_STASISFOE") &&
+                        look_on("SAVAGEWIND_COOP_STASIS");
+    if ((stasisfoe_hook_on || wbind_dev() || wbind_mode() == 5) && (stasisfoe_ai_orig = dispatch_lookup(0x700151f9d4ull)))
         hle_override(0x700151f9d4ull, stasisfoe_ai_job, "coop Stasis follower AI");
     LOG("[coop] thaw: %d actor jobs wrapped\n", THAW_JOBS);
 }
