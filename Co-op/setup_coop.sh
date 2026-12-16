@@ -6,7 +6,8 @@
 #   ./setup_coop.sh [--game <extracted/romfs>] [--out <overlay-dir>] [--exclusive]
 set -euo pipefail
 
-COOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# pwd -P: the real path (atomic distros link /home to /var/home; the linked-path check below would refuse it, issue #130)
+COOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 GAME_DIR="$(dirname "$COOP_DIR")"
 XDG_DEFAULT="${XDG_DATA_HOME:-$HOME/.local/share}/savagewind"
 XDG_SW="${SAVAGEWIND_DATA_ROOT:-$XDG_DEFAULT}"

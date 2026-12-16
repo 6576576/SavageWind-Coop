@@ -4,9 +4,9 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.6 in one line:** Second Wind works in co-op (also with Linkle or Zelda's Ballad), quests from your mods are
-shared, the partner wears Link's belt pouches, and a host crash in shrine elevators is fixed. Same protocol as 0.6.5
-(126): it still plays with 0.6.3.x to 0.6.5, but update both games. 0.6.2 or older doesn't connect.
+**0.6.6.1 in one line:** Second Wind's world (its anvils, map additions and new shrines) is there again when Zelda's
+Ballad or Linkle is on too, and the Linux launcher starts on atomic distros. Same protocol as 0.6.6 (126): it still
+plays with 0.6.3.x to 0.6.6, but update both games. 0.6.2 or older doesn't connect.
 
 ## Quick start
 
@@ -15,8 +15,8 @@ the game must start and play normally first). **Co-op 0.6.x needs Savage Wind 0.
 older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.6 uses
-   protocol 126, plays with 0.6.3.x, 0.6.4 and 0.6.5, and does not play with 0.6.2 or older).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.6.1 uses
+   protocol 126, plays with 0.6.3.x to 0.6.6, and does not play with 0.6.2 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from

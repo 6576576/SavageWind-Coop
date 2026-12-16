@@ -1020,3 +1020,12 @@ function Copy-CoopSteamApi {
         return
     }
 }
+
+# (2026-12-16) the overlay version build_overlay.py writes (OVERLAY_VERSION), read like the exe launcher does: a
+# fixed copy in each launcher went stale ('2026-12-10-noshield' vs '2026-12-15-lookpacks': a rebuild at every start)
+function Get-CoopOverlayVersion {
+    $py = Join-Path $PSScriptRoot 'build_overlay.py'
+    $m = Select-String -LiteralPath $py -Pattern "^OVERLAY_VERSION = '([^']*)'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($m) { return $m.Matches[0].Groups[1].Value }
+    return ''
+}

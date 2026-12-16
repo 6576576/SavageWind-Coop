@@ -1,5 +1,20 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.6.1 (2026-12-16)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.6 (126): it still connects to 0.6.3.x up to 0.6.6, but
+both players should update. The first start rebuilds the co-op files once (a few minutes).
+
+#### Fixed
+- **Second Wind's world was missing next to Zelda's Ballad or Linkle (discussion #15)**: the game ran, but Second
+  Wind's anvils, its other map additions and its two new shrines were not there. The co-op setup skipped Second Wind's
+  add-on content packs when a character mod was on. Tested with Second Wind + Zelda's Ballad + Linkle: the anvils are
+  there for a player in Zelda's look and for a player as Link.
+- **Linux: the launcher starts on atomic distros (Bazzite, Silverblue, Kinoite) (#130)**: it refused to start
+  ("Linked data paths are not supported: /home"). Fix sent by Gatreh. Not tested on an atomic distro here.
+- **Linux: the co-op files are no longer rebuilt at every start** (for the last few versions the launcher compared
+  them against an old version mark).
+
 ## 0.6.6 (2026-12-16)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.5 (126): it still connects to 0.6.3.x, 0.6.4 and 0.6.5, but

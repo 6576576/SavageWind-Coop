@@ -14,7 +14,8 @@
 # default here; --wayland keeps native Wayland, without split screen).
 set -euo pipefail
 
-COOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# pwd -P: the real path (atomic distros link /home to /var/home; the linked-path check below would refuse it, issue #130)
+COOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 GAME_DIR="$(dirname "$COOP_DIR")"
 XDG_SW="${XDG_DATA_HOME:-$HOME/.local/share}/savagewind"
 
@@ -526,7 +527,10 @@ MODS_FP="$(compute_mods_fp)"
 STAMP="$OVERLAY/coop_overlay_version.txt"
 MODS_STAMP_FILE="$OVERLAY/coop_mods_stamp.txt"
 STAMP_OK=0
-if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-10-noshield" ]]; then
+# (2026-12-16) the version the setup writes, read from build_overlay.py like the Windows launcher does (a fixed
+# '2026-12-10-noshield' here no longer matched OVERLAY_VERSION '2026-12-15-lookpacks': Linux rebuilt at every start)
+WANT_STAMP="$(sed -n "s/^OVERLAY_VERSION = '\([^']*\)'.*/\1/p" "$COOP_DIR/build_overlay.py" 2>/dev/null | head -n 1)"
+if [[ -n "$WANT_STAMP" && -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "$WANT_STAMP" ]]; then
     STAMP_OK=1
 fi
 MODS_STAMP_OK=0
