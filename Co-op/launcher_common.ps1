@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 function Get-CoopDataPath([string]$Root, [string]$Profile) {
     if ($Profile -notmatch '^play(?:-[a-zA-Z0-9_-]+)?$') {
@@ -832,7 +832,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
                 if ($env:SAVAGEWIND_COOP_TARGETFALLBACK -ne '0') { $tl = New-CoopSwmmTargetedLayer $m.Name $dir $MergedOverlay $cache }
                 if ($tl) {
                     $targetArgs += @('--world-fallback', $tl); $worldNames += $m.Name
-                    if ($script:CoopTargetMissing -gt 0) { $targetShort += @{ Name = $m.Name; Layer = $tl; Missing = $script:CoopTargetMissing } }
+                    if ($script:CoopTargetMissing -gt 0) { $targetShort += @{ Name = $m.Name; Layer = $tl; Missing = $script:CoopTargetMissing; Dir = $dir } }
                     continue
                 }
                 $skipped += $m.Name
@@ -876,6 +876,15 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
                 if (!$drop.ContainsKey($targetArgs[$i + 1])) { $keep += @($targetArgs[$i], $targetArgs[$i + 1]) }
             }
             $targetArgs = $keep
+        } elseif ($env:SAVAGEWIND_COOP_WORLDPACKS -ne '0' -and $MergedOverlay -and (Test-Path -LiteralPath (Join-Path $MergedOverlay 'Pack') -PathType Container)) {
+            # (WORLDPACKS, 2026-12-15, discussion #15: Zelda's Ballad + Second Wind sat on the loading screen for ever)
+            # beside a character look the builder takes SWMM's merged game packs with the look's files in them put
+            # back to the game's (build_overlay.py world_packs).
+            $targetArgs += @('--world-packs', $MergedOverlay)
+            foreach ($t in $targetShort) {
+                if ($t.Dir) { $targetArgs += @('--world-packs-own', $t.Dir) }  # (its own file list: the files it shares with the look stay merged)
+                Write-Host "mods: '$($t.Name)': $($t.Missing) of its files sit inside the game's packs; a character mod is on, so SWMM's merged packs are used with the character's files in them kept as the game's"
+            }
         } else {
             foreach ($t in $targetShort) {
                 Write-Host "mods: WARNING: '$($t.Name)': $($t.Missing) of its files (inside the game's packs) are left out because a character mod is on; if co-op does not load, try it without the character mod"

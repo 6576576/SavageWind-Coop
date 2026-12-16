@@ -2106,6 +2106,31 @@ static bool wbind_code_ok(void) {
     }
     return ok;
 }
+// (WBKEY, GitHub #129 ForciHunter: host crash "read at 0x8" in a shrine elevator) The bind's bone key (bind+0x30) is
+// put into the bone owner's model list (model+0x180, node at key+0x20 = bind+0x50) by its first lookup
+// (0x7000f78cfc -> 0x7000f76d9c); key+0x18 = that model. The mod never took it out: the next bind's memset + ctor
+// rebuilt the node while the model's list still held it -> a broken list, read by the game when the model changes.
+// Take it out with the game's own unregister (0x7000f78d88(key): locks model+0x140, unlinks, clears key+0x18) while
+// the avatar and that model are still alive; if the model is gone already, only forget it. SAVAGEWIND_COOP_WBKEY=0: off.
+static void wbind_key_drop(Cpu *c, uint64_t mem) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_WBKEY");
+    if (!on || !c || !mem) return;
+    uint64_t model = LD64(mem + 0x48);
+    if (!model) return;
+    uint64_t av = avatar.actor;
+    if (!wbind_code_ok() || LD32(0x7000f78d88ull) == 0 || !in_guest(av) || LD64(av + 0x4e0) != model) {
+        static unsigned said;
+        if (said++ < 10) LOG("[coop] wbind: bone key's model %llx is not the avatar's now: left alone\n", (unsigned long long)model);
+        return;
+    }
+    Cpu saved = *c;
+    c->x[0] = mem + 0x30;
+    guest_call(c, 0x7000f78d88ull);
+    *c = saved;
+    static unsigned said;
+    if (said++ < 10) LOG("[coop] wbind: bone key taken out of the avatar's model list (WBKEY; key model now %llx)\n", (unsigned long long)LD64(mem + 0x48));
+}
 // Undo the bind (re_weapon_bind.md section 4): the weapon goes to the back / hip, the puppet or the avatar is about to
 // be deleted (forget_actor), or another puppet takes its place. A puppet the game already deleted is only forgotten.
 static void wbind_release(Cpu *c, const char *why) {
@@ -2116,6 +2141,7 @@ static void wbind_release(Cpu *c, const char *why) {
     bool live = c && in_guest(pup) && LD8(pup + PROC_STATE) != 3;
     if (live && wbind_mode() != 5 && wbind.mem && LD64(pup + 0x4d0) == wbind.mem) ST64(pup + 0x4d0, 0);
     if (c && wbind.mem && wbind_mode() != 5) {
+        wbind_key_drop(c, wbind.mem);  // (WBKEY, #129)
         Cpu saved = *c;
         c->x[0] = wbind.mem + 8;
         guest_call(c, 0x7001517f8cull);  // (ActorLink reset)
@@ -2203,6 +2229,13 @@ static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bo
     if (wbind.actor != pup) {  // (new puppet: build the bind)
         if (LD32(pup + 0x520) & 0x20) { LOG("[coop] wbind: puppet owns a bind: off\n"); return false; }
         if (!wbind.mem) wbind.mem = (uint64_t)(uintptr_t)hle_alloc(0x100);
+        wbind_key_drop(c, wbind.mem);  // (WBKEY, #129: never wipe a key that is still in a model's list)
+        if (LD64(wbind.mem + 0x48)) {
+            // (still in a list we could not take it out of: a fresh block instead, the old one is left to that model)
+            LOG("[coop] wbind: old bind memory still listed: new block\n");
+            wbind.mem = (uint64_t)(uintptr_t)hle_alloc(0x100);
+            if (!wbind.mem) return false;
+        }
         Cpu saved = *c;
         memset((void *)(uintptr_t)wbind.mem, 0, 0x100);
         c->x[0] = wbind.mem;
@@ -4105,6 +4138,64 @@ static void glidefx_frame(Cpu *c, const CoopState *rs, bool have) {
     m[7] += 1.0f;  // (the chest, not the feet)
     memcpy((void *)(uintptr_t)(glidefx_pup.actor + ACTOR_MTX), m, sizeof m);
     memcpy((void *)(uintptr_t)(glidefx_pup.actor + ACTOR_MTX2), m, sizeof m);
+}
+
+// ---- (POUCH, 2026-12-15) Link's two belt pouches (Armor_Default_Extra_00 / _01: the game puts them on Link with any
+// outfit once the Sheikah Slate is had, FUN_7100cde5a0 / IsGet_PortableUnit) were missing on the partner. Overlay
+// puppets Dm_CoopPouch_00 / _01 (no AS list; skeleton Root > Skl_Root > Waist > pouch bone). Shown while the partner
+// has the Slate (its gear entry, sent on the hip too). Each frame the puppet's matrix is set so its Waist lands on the
+// avatar's Waist (avatar_bone_now: with the foot placement and ragdoll already in it): A = W_avatar * rel^-1, rel =
+// the puppet's own Waist relative to its matrix, measured once after it spawned (rest pose, nothing animates it).
+// Receiver side only (no protocol change). SAVAGEWIND_COOP_POUCH=0: off.
+static struct {
+    struct Pup p[2];
+    float rel[2][12], last[2][12];
+    bool rel_ok[2], have_last[2];
+    unsigned said;
+} pouch;
+static void pouch_frame(Cpu *c, const CoopState *rs, bool have) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_POUCH") && pack_exists("Dm_CoopPouch_00") && pack_exists("Dm_CoopPouch_01");
+    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6 && !armor_boss_fight();
+    bool want = on && av && have && rs->gear[COOP_GEAR_SLATE].name[0];
+    for (int k = 0; k < 2; k++) {
+        struct Pup *p = &pouch.p[k];
+        uint64_t was = p->actor;
+        if (!pup_need(c, p, want ? (k ? "Dm_CoopPouch_01" : "Dm_CoopPouch_00") : "")) {
+            pouch.rel_ok[k] = pouch.have_last[k] = false;
+            continue;
+        }
+        if (p->actor != was) pouch.rel_ok[k] = pouch.have_last[k] = false;
+        p->frames++;
+        float m[12], w[12], inv[12];
+        if (!pouch.rel_ok[k]) {
+            // (until measured: on the avatar's matrix; then rel = (matrix of its last model update)^-1 * its Waist)
+            if (p->frames >= 6 && pouch.have_last[k] && bone_matrix(c, p->actor, "Waist", w) && mtx_inv(pouch.last[k], inv)) {
+                mtx_mul(inv, w, pouch.rel[k]);
+                pouch.rel_ok[k] = true;
+                if (pouch.said++ < 6)
+                    LOG("[coop] look: pouch %d on the avatar's Waist (rest Waist at %.3f %.3f %.3f from its matrix)\n", k,
+                        pouch.rel[k][3], pouch.rel[k][7], pouch.rel[k][11]);
+            }
+            memcpy(m, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof m);
+        } else {
+            float ri[12];
+            if (!avatar_bone_now(c, "Waist", w) || !mtx_inv(pouch.rel[k], ri)) continue;
+            mtx_mul(w, ri, m);
+            // (dev, SAVAGEWIND_COOP_LOOK_LOG: how far the puppet's Waist was from the avatar's at its last update)
+            static uint64_t chk_ns;
+            if (coop_look_log() && k == 0 && plat_now_ns() >= chk_ns) {
+                float pw[12], aw[12];
+                chk_ns = plat_now_ns() + 1000000000ull;
+                if (bone_matrix(c, p->actor, "Waist", pw) && bone_matrix(c, avatar.actor, "Waist", aw))
+                    LOG("[coop] look: pouch Waist vs avatar Waist %.3f m\n",
+                        sqrtf((pw[3]-aw[3])*(pw[3]-aw[3]) + (pw[7]-aw[7])*(pw[7]-aw[7]) + (pw[11]-aw[11])*(pw[11]-aw[11])));
+            }
+        }
+        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);
+        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), m, sizeof m);
+        memcpy(pouch.last[k], m, sizeof m), pouch.have_last[k] = true;
+    }
 }
 
 // ---- (BOLTWARN, protocol 123, GitHub #31-a: "the sparks before a strike show on my metal gear, but my partner sees

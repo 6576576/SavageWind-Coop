@@ -1,5 +1,27 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.6 (2026-12-16)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.5 (126): it still connects to 0.6.3.x, 0.6.4 and 0.6.5, but
+both players should update. The first start rebuilds the co-op files once (a few minutes).
+
+#### New
+- **Second Wind in co-op, also with Linkle or Zelda's Ballad (discussion #15)**: Second Wind alone crashed a few
+  seconds after start, and next to a character mod it stayed on the loading screen. Tested with the real mods: Second
+  Wind alone, Second Wind + Zelda's Ballad, Second Wind + Linkle, and three players at once (Link, Linkle and Zelda),
+  each seen in their own look.
+- **Quests from your mods are shared**: with Shared progression on, the quests a mod adds (Second Wind's Save Ordon
+  and its side quests, for example) reach your partner like the game's own quests, however far apart you are. Enemies,
+  animals, chests and items a mod adds were already shared.
+- **The partner wears Link's two belt pouches** (they were missing with every outfit).
+
+#### Fixed
+- **Host crash on a loading change, e.g. in a shrine elevator (#129)**: after the partner had drawn and put away
+  weapons a number of times, the game could crash when the partner's figure was removed. Fixed.
+- **The partner drawing or putting away a weapon without a shield (#122)**: the arm trailed by about 0.2 s, and in the
+  fighting stance it was 27-39 cm off; it now follows within a few cm, as with a shield.
+- **The co-op setup no longer changes SWMM+'s own files** while it builds the co-op files.
+
 ## 0.6.5 (2026-12-15)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.4 (126): it still connects to 0.6.3.x and 0.6.4, but both

@@ -1410,7 +1410,15 @@ static bool astree_frame(Cpu *c, bool resync) {
         // better (21/23 cm vs 29/33).) A partner without a shield: no STANCEOFF.
         CoopState so_rs;
         double so_age;
-        if (so_up_free && coop_net_get_remote(&so_rs, &so_age) && !so_rs.gear[COOP_GEAR_SHIELD].name[0]) so_up_free = false;
+        // (STANCENS, 2026-12-15, user play test: the stance sheathe without a shield "a little weird"; in 2.0 the wrist
+        // was 27-39 cm off.) The overlay's CoopEquipOnNS / OffNS now also cover the *_Lockon clips with the left arm in
+        // the game's no-shield stance pose, so 1.1 fits again: STANCEOFF for a partner without a shield too, when the
+        // overlay has them (astree_play_all falls back to the plain clip otherwise). SAVAGEWIND_COOP_STANCENS=0: the
+        // 12-14 rule (no STANCEOFF without a shield).
+        static int stancens = -1;
+        if (stancens < 0) stancens = look_on("SAVAGEWIND_COOP_STANCENS");
+        if (!stancens && so_up_free && coop_net_get_remote(&so_rs, &so_age) && !so_rs.gear[COOP_GEAR_SHIELD].name[0])
+            so_up_free = false;
         if (stanceoff && t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] != t.as[arm] && so_up_free &&
             !(so_done_as == t.as[arm] && so_done_seq == t.seq[arm])) {
             uint64_t av = astree.targets[0];

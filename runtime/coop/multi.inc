@@ -9,7 +9,7 @@
 
 // Everything one avatar's receive path keeps between frames (coop.c avl: its function-local statics).
 #define MULTI_SWAP(X) X(avatar) X(astree) X(astree_end) X(astree_charge_lv) X(nodepos_avatar) X(gear_pup) X(armor_pup) X(held_pup) \
-    X(gtail) X(hurt_flash) X(outfit_done) X(armor_resync) X(glidefx_pup) X(ears) X(hr) X(rag) X(rag_pup) X(aim) \
+    X(gtail) X(hurt_flash) X(outfit_done) X(armor_resync) X(glidefx_pup) X(pouch) X(ears) X(hr) X(rag) X(rag_pup) X(aim) \
     X(aim_pup) X(fx_avatar_map) X(rip) X(rip_water_set) X(wfx) X(step_pup) X(snd_avatar_map) X(steps) X(avl) \
     X(col) X(body_pup) X(hcol) X(hbody_pup) X(grass) X(magbeam) X(stasisfx) X(champ) X(fire_torch) \
     X(grip) X(grip_node) X(boltfx) X(quiver_pup) X(nock_pup) X(upper_hold_in_hand) X(wbinds) X(fik)
@@ -110,6 +110,7 @@ static void multi_run(Cpu *c) {
     grip_frame(c, &rs, have);  // (2026-11-21, HOLDWRIST for extra players: their wrist follows their two-handed weapon)
     fire_torch_frame(c, &rs, have && rage < 1.0, weapon_placed);
     glidefx_frame(c, &rs, have);
+    pouch_frame(c, &rs, have);
     boltfx_frame(c, &rs, have && rage < 1.0);  // (BOLTWARN, #31-a)
     magbeam_frame(c, &rs, have && rage < 0.5);
     stasisfx_frame(c, &rs, have && rage < 0.5);

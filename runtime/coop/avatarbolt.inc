@@ -156,11 +156,13 @@ static void ab_watch(Cpu *c) {
     if (!on || !local_in_world()) return;
     ab_n = 0, ab_av_n = 0;
     if (avatar_alive()) AB_ADD_CTX(avatar, gear_pup, armor_pup, held_pup, glidefx_pup, step_pup, body_pup, hbody_pup);
+    if (avatar_alive()) ab_add_pup(&pouch.p[0]), ab_add_pup(&pouch.p[1]);
     for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
         MultiCtx *m = multi_ctx[p];
         if (m && multi_av_alive(m))
             AB_ADD_CTX(m->avatar, m->gear_pup, m->armor_pup, m->held_pup, m->glidefx_pup, m->step_pup, m->body_pup,
                        m->hbody_pup);
+        if (m && multi_av_alive(m)) ab_add_pup(&m->pouch.p[0]), ab_add_pup(&m->pouch.p[1]);
     }
     static uint64_t chosen[16], t0;
     static uint32_t key_seen[16];

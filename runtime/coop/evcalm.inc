@@ -141,6 +141,7 @@ static void evanim_frame(void) {
         if (avatar.actor && avatar_alive() && (!towerhold_on() || avatar.frames >= 10)) {
             evanim_add(list, &n, avatar.actor);
             evanim_add_puppets(list, &n, armor_pup, hr.p, gear_pup, held_pup, &glidefx_pup);
+            evanim_add_pup(list, &n, &pouch.p[0]), evanim_add_pup(list, &n, &pouch.p[1]);
         }
         for (int k = 0; k < COOP_MAX_PLAYERS; k++) {
             MultiCtx *m = multi_ctx[k];
@@ -148,6 +149,7 @@ static void evanim_frame(void) {
             if (towerhold_on() && m->avatar.frames < 10) continue;
             evanim_add(list, &n, m->avatar.actor);
             evanim_add_puppets(list, &n, m->armor_pup, m->hr.p, m->gear_pup, m->held_pup, &m->glidefx_pup);
+            evanim_add_pup(list, &n, &m->pouch.p[0]), evanim_add_pup(list, &n, &m->pouch.p[1]);
         }
     }
     static int was;

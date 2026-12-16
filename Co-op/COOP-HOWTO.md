@@ -4,9 +4,9 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.5 in one line:** the partner's feet stand on slopes, water ripples around a partner wading in a lake, their chest
-strap and Slate swing, their weapons stay in their hands, and big SWMM+ world mods (Second Wind) load. Same protocol
-as 0.6.4 (126): it still plays with 0.6.3.x and 0.6.4, but update both games. 0.6.2 or older doesn't connect.
+**0.6.6 in one line:** Second Wind works in co-op (also with Linkle or Zelda's Ballad), quests from your mods are
+shared, the partner wears Link's belt pouches, and a host crash in shrine elevators is fixed. Same protocol as 0.6.5
+(126): it still plays with 0.6.3.x to 0.6.5, but update both games. 0.6.2 or older doesn't connect.
 
 ## Quick start
 
@@ -15,8 +15,8 @@ the game must start and play normally first). **Co-op 0.6.x needs Savage Wind 0.
 older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.5 uses
-   protocol 126, plays with 0.6.3.x and 0.6.4, and does not play with 0.6.2 or older).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.6 uses
+   protocol 126, plays with 0.6.3.x, 0.6.4 and 0.6.5, and does not play with 0.6.2 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -133,7 +133,8 @@ Each player plays their own copy of the game; the mod keeps the important parts 
   or both together when both stand on it.
 - **Optional Shared progression & Shared inventory** (Options > Co-op, host's choice, both **Off** by default; protocol
   107): **Shared progression** syncs Heart Containers, Stamina Vessels, rune upgrades from Purah, map-wide shrine/tower/Divine Beast progress,
-  quest steps with their rewards, and the shrines you can travel to, however far apart you are;
+  quest steps with their rewards (also the quests your mods add, e.g. Second Wind's), and the shrines you can travel
+  to, however far apart you are;
   **Shared inventory** syncs pickups and uses of materials, roasted/frozen food, arrows, Spirit Orbs, Korok Seeds,
   weapons, shields, bows and armor (cooked meals still use **Give a dish**). Joining or turning these on reconciles
   existing items, Koroks, orbs, hearts, stamina, shrines and towers to the higher count (never lowering anyone's),

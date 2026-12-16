@@ -175,6 +175,34 @@ static bool far_quest_crc(uint32_t crc) {
 }
 static bool far_quest_flag(const char *f) { return far_quest_crc(crc_of(f)); }
 
+// (MODQUESTS, 2026-12-15, so Second Wind's quests are shared too) The quests a mod adds (and new steps
+// in the game's own quests) are shared like the game's: the co-op setup writes their flags to coop_quests.txt in the
+// overlay ('q:Flag' / 'dep:Flag' lines, build_overlay.py write_mod_quests). Flags a game does not have (a partner
+// without the mod) are never set there. SAVAGEWIND_COOP_MODQUESTS=0: off.
+static void mod_quests_add(void) {
+    const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY"), *off = getenv("SAVAGEWIND_COOP_MODQUESTS");
+    if (!dir || !*dir || (off && !strcmp(off, "0"))) return;
+    char path[600], ln[160];
+    snprintf(path, sizeof path, "%s/coop_quests.txt", dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    int n = 0;
+    while (fgets(ln, sizeof ln, f)) {
+        ln[strcspn(ln, "\r\n")] = 0;
+        const char *fl = !strncmp(ln, "q:", 2) ? ln + 2 : !strncmp(ln, "dep:", 4) ? ln + 4 : NULL;
+        if (!fl || !*fl || strlen(fl) >= sizeof named[0].name) continue;
+        bool ok = true;
+        for (const char *c = fl; *c; c++)
+            if (!(isalnum((unsigned char)*c) || *c == '_' || *c == '-' || *c == '.')) ok = false;
+        if (!ok) continue;
+        named_add(fl, 0, UINT64_MAX), far_quest_add(fl);
+        n++;
+    }
+    fclose(f);
+    static int said;
+    if (!said++) LOG("[coop] mod quests: %d flag(s) from coop_quests.txt shared", n);
+}
+
 // The fixed progress flags: shrines, towers, Divine Beasts, and quests (seen_ns UINT64_MAX: never replaced).
 static void named_story(void) {
     static const char *const kinds[] = {"Open_Dungeon", "Clear_Dungeon", "CompleteTreasure_Dungeon"};
@@ -338,6 +366,7 @@ static void named_story(void) {
             p += slen + (comma ? 1 : 0);
         }
     }
+    mod_quests_add();
 }
 
 static bool share_actor_name(const char *n) {

@@ -812,6 +812,7 @@ void rt_coop_game_frame(void) {
             ears_frame(gc, &rs, have);     // (2026-11-11) a hood folds the avatar's ears
             doors_frame(gc, have ? avatar.actor : 0);  // (2026-11-21) doors the other player opens open here too
             glidefx_frame(gc, &rs, have);  // (2026-11-11) the paraglider's wind while the avatar glides
+            pouch_frame(gc, &rs, have);  // (POUCH) the belt pouches on the avatar's Waist
             boltfx_frame(gc, &rs, have && rage < 1.0);  // (BOLTWARN, #31-a) a storm's warning sparks on the partner's gear
             avatarsnd_frame(gc, &rs, have);  // (2026-11-14) footsteps, swings, status effects (after the gear is placed)
             if (look_report) look_report = 0, look_log(&rs, have);
