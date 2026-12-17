@@ -30,6 +30,7 @@
 #define DOWNED_HELP_M 300.0f             // a partner farther than this can't come in time: no window
 #define DOWNED_ALONE_NS 3000000000ull    // no partner able to help for this long while down: everyone dies
 #define STANDUP_GUARD_NS 1500000000ull   // events still refused / cleared after getting up (a late Game Over request)
+#define DIE_STALE_UP_NS 5000000000ull    // ignore a late DIE arriving right after that partner already sent UP
 
 enum { DN_ALIVE, DN_DOWN, DN_UP, DN_DEAD };
 static struct {
@@ -42,7 +43,7 @@ static struct {
     uint64_t standup_until_ns;  // (DOWNED_ANIM) when DamageLStand finishes and we switch PlayerRoot to Wait
     bool standup_pending;       // (DOWNED_ANIM) waiting for standup_until_ns before A_ROOT_CHANGE_CHILD(Wait)
     bool standup_logged;
-    struct { bool on, near; uint64_t until_ns, hold_ns, on_ns; } other[COOP_MAX_PLAYERS];  // downed partners (their DOWNED)
+    struct { bool on, near; uint64_t until_ns, hold_ns, on_ns, up_ns; } other[COOP_MAX_PLAYERS];  // downed partners (their DOWNED)
     int dev_mode;     // `coop downed mode <n>` (dev): -1 none
     int dev_respawn;  // `coop downed respawn <n>` (dev): -1 none
     int logs;
@@ -298,19 +299,25 @@ static void downed_ev(const uint8_t *data, int len, int origin) {
     if (e.what == COOP_REVIVE_EV_DOWNED) {
         dn.other[origin].on = true, dn.other[origin].near = false;
         dn.other[origin].until_ns = now + e.seconds * 1000000000ull, dn.other[origin].hold_ns = 0;
-        dn.other[origin].on_ns = now;
+        dn.other[origin].on_ns = now, dn.other[origin].up_ns = 0;
         LOG("[coop] downed: player %d is down at %.1f %.1f %.1f (%d s to revive them: stand next to them, hold A)\n",
             origin, e.pos[0], e.pos[1], e.pos[2], e.seconds);
     } else if (e.what == COOP_REVIVE_EV_UP) {
         dn.other[origin].on = false, dn.other[origin].near = false, dn.other[origin].hold_ns = 0;
+        dn.other[origin].up_ns = now;
         LOG("[coop] downed: player %d is up again\n", origin);
     } else if (e.what == COOP_REVIVE_EV_REVIVE) {
         if (e.target != coop_net_my_id()) return;
         LOG("[coop] downed: player %d revives us%s\n", origin, dn.phase == DN_DOWN ? "" : " (we are not down: ignored)");
         if (dn.phase == DN_DOWN) dn.revived = true;
     } else if (e.what == COOP_REVIVE_EV_DIE) {
-        if (!dn.other[origin].on) {  // (108) a DIE from a partner we do not know as down is stale (they reloaded)
-            LOG("[coop] downed: player %d's die is stale (not down here): ignored\n", origin);
+        // Direct DIE (without a prior DOWNED) is sent by COOP_REVIVE_SHARED, unrevivable deaths (pit/lava/drown),
+        // and when the last standing partner dies while we are already downed. Only reject as stale when we are
+        // already dead/reloading, or when this partner just sent UP (reloaded/revived) and has not gone down again.
+        bool stale_up = !dn.other[origin].on && dn.other[origin].up_ns && now - dn.other[origin].up_ns < DIE_STALE_UP_NS;
+        if (dn.phase == DN_DEAD || stale_up) {
+            LOG("[coop] downed: player %d's die is stale (%s): ignored\n", origin,
+                dn.phase == DN_DEAD ? "already dead here" : "just came back up");
             return;
         }
         dn.other[origin].on = false, dn.other[origin].near = false, dn.other[origin].hold_ns = 0;
@@ -526,7 +533,7 @@ static void downed_frame(Cpu *c) {
         if (life > 0 && !dead) {
             ST8(mgr + 0x1d12b, 0);
             dn_send(COOP_REVIVE_EV_UP, 0, 0);
-            dn.phase = DN_ALIVE;  // (after the reload; (108) tell the partner we are alive again)
+            dn.phase = DN_ALIVE, dn.die_pending_ns = 0;  // (after the reload; (108) tell the partner we are alive again)
             LOG("[coop] downed: reloaded alive (life %d, AS %s)\n", life, as);
         }
         break;
