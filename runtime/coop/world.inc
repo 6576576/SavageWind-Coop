@@ -86,7 +86,17 @@ static struct {
     EvItem items[ACQ_ITEMS];
     int n;
     bool early;  // (gate.inc chest_mine: our chest's items, sent as soon as they reached the pouch)
+    int32_t rupees;    // (FOUNDRUPEES, GitHub #131) what our wallet gained with it (a chest's rupee, a quest's pay)
+    bool rupee_seen;   // (FOUNDRUPEES) its first wallet look done
 } acq;
+// (FOUNDRUPEES) Rupees go to the wallet (game flag CurrentRupee), not the pouch: the pouch diff never saw a chest's
+// rupee or a quest's pay, the partner got "items: none" and their copy of the chest stayed locked open. The wallet is
+// diffed the same way (its "before" held over a scene like the pouch's) and the gain goes out as an EV_ITEM with this
+// name; the receiver adds it to its wallet. Not with "Share rupees" on (one wallet already).
+#define FOUND_RUPEE_NAME "CurrentRupee"
+static int32_t rupee_prev = -1;          // our wallet at the last look (-1: no baseline)
+static int32_t rupee_buf_base = -1;      // (a gain just before a flag: the wallet before it)
+static uint64_t rupee_buf_ns;
 // (gate.inc chest_mine) the chest flag whose items went out at the pick-up: its own turning on later sends nothing
 static uint32_t chest_early_sent_crc;
 static uint64_t chest_early_sent_ns;

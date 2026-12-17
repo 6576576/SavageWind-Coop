@@ -62,7 +62,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-16-aocpacks'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-16-boomlook'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -591,6 +591,21 @@ def make_boom():
     t = link.objects['LinkTarget']
     setp(t, 'AIProgramUser', 'CoopBoom')  # (own names for the changed files: resources are cached by path)
     setp(t, 'PhysicsUser', 'CoopBoom')
+    chem = None
+    if os.environ.get('SAVAGEWIND_COOP_BOOMLOOK') != '0':
+        # (2026-12-16, GitHub #3 comment by ForciHunter: "the bomb from the other player uses the barrel explosion
+        # instead of the blue bomb explosion", it set grass on fire and looked bigger) The blast now takes the rune
+        # bomb's effect set (ElinkUser Bomb), sound set (SlinkUser RemoteBomb) and chemistry (res_type bomb_ancient,
+        # attribute 1033, as RemoteBomb.bchemical: the barrel's "BarrelBomb" type is a fire blast that lights grass).
+        # Build off switch: SAVAGEWIND_COOP_BOOMLOOK=0 (the barrel's blast as before).
+        setp(t, 'ElinkUser', 'Bomb')
+        setp(t, 'SlinkUser', 'RemoteBomb')
+        setp(t, 'ChemicalUser', 'CoopBoom')
+        chem = aamp(src, 'Actor/Chemical/BarrelBomb.bchemical')
+        body = chem.lists['chemical_root'].lists['chemical_body'].objects
+        setp(body['shape_00'], 'res_type_id', 'bomb_ancient')
+        body['rigid_c_00'].params['attribute'] = oead.aamp.Parameter(oead.U32(1033))
+        body['rigid_c_00'].params['burn_out_time'] = oead.aamp.Parameter(oead.F32(10.0))
     ai = aamp(src, 'Actor/AIProgram/BarrelBomb.baiprog')
     if os.environ.get('COOP_BOOM_DIRECT') == '1':  # (tried first, 2026-11-11: no blast, the barrel just stood there)
         root = ai.lists['AI'].lists['AI_0']
@@ -618,6 +633,9 @@ def make_boom():
     w.files[f'Actor/ActorLink/{BOOM_ACTOR}.bxml'] = link.to_binary()
     w.files['Actor/AIProgram/CoopBoom.baiprog'] = ai.to_binary()
     w.files['Actor/Physics/CoopBoom.bphysics'] = ph.to_binary()
+    if chem is not None:
+        del w.files['Actor/Chemical/BarrelBomb.bchemical']
+        w.files['Actor/Chemical/CoopBoom.bchemical'] = chem.to_binary()
     _, data = w.write()
     with open_new(os.path.join(OUT, 'Actor', 'Pack', f'{BOOM_ACTOR}.sbactorpack')) as f:
         f.write(oead.yaz0.compress(data))
@@ -4500,6 +4518,13 @@ def main():
     sizes[BOOM_ACTOR] = make_boom()  # (protocol 33: the other player's bomb blast, BarrelBomb's entry renamed)
     e = oead.byml.Hash(dict(byname['BarrelBomb']))
     e['name'] = BOOM_ACTOR
+    if os.environ.get('SAVAGEWIND_COOP_BOOMLOOK') != '0':  # (#3: the rune bomb's effect / sound sets, as in make_boom)
+        rb = byname.get('RemoteBomb')
+        for k in ('elink', 'slink'):
+            if rb is not None and k in rb:
+                e[k] = rb[k]
+            elif k in e:
+                del e[k]
     e['traverseDist'] = oead.F32(99999.0)
     rows.append((zlib.crc32(BOOM_ACTOR.encode()), e))
     # (2026-11-14) The other player's horse: body, mane, saddle and reins puppets (runtime/coop/horse.inc). Entry from
