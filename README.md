@@ -193,8 +193,8 @@ Code contributed through pull requests (thank you!):
 - [@Witredd](https://github.com/Witredd): enemies notice and fight both players, map unloads not sent as play, the
   experimental One World, shared cut trees (PRs #66-#68, #106).
 - [@h4ji](https://github.com/h4ji): Simplified and Traditional Chinese menus (PR #127).
-- [@kdsirius](https://github.com/kdsirius): Guardian ownership and lasers, downed and revive fixes (PRs #133, #134,
-  #137, #138).
+- [@kdsirius](https://github.com/kdsirius): Guardian ownership and lasers, downed and revive fixes, shared rewards
+  given once (PRs #133, #134, #137, #138, #144).
 - [@6576576](https://github.com/6576576): the crash with three or more players, joining a partner in a Divine Beast, Yiga,
   save and shrine fixes (PRs #139-#142).
 

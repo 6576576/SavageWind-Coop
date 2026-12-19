@@ -1,5 +1,20 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.9.4 (2026-12-19)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 to 0.6.9.3, but everyone should
+update: a chest's item can be missed by a partner when the player opening the chest has an older version. The co-op files
+are not rebuilt.
+
+#### Fixed
+- **Story rewards given twice**: both players got two of a reward from a shared story scene, such as two Zora Armors from
+  King Dorephan. Each player now gets one. Pull request #144 by kdsirius.
+- **Missing spirit orbs with "Shared progression"**: shrines that a partner finished before you joined, or before the
+  option was turned on, counted as done for you without their spirit orbs. You now get one orb for each of them, less the
+  orbs already spent on the hearts and stamina that are shared with them. Orbs already missing in an older save do not
+  come back by themselves. Found thanks to Edo758.
+- **A chest opened right after a story scene**: its item always goes to the partner with the chest.
+
 ## 0.6.9.3 (2026-12-19)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9, 0.6.9.1 and 0.6.9.2, but the

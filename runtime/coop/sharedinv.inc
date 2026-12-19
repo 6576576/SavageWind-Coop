@@ -1085,6 +1085,7 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
                 bool ok = sinv_apply_stamina(c, want_stam);
                 LOG("[coop] sharedinv: applied max stamina %d -> %d%s\n", cur_stam, want_stam, ok ? "" : " (failed)");
             }
+            if (!ev->orb_delta) orbcatch_upgrade(want_life - cur_life, want_stam - cur_stam, plat_now_ns());
             if (ev->orb_delta < 0 && !shared_inv_on()) {
                 int32_t had_orbs = pouch_count_of("Obj_DungeonClearSeal");
                 sinv_pouch_remove(c, "Obj_DungeonClearSeal", -ev->orb_delta);
@@ -1619,6 +1620,25 @@ static void quest_take_frame(Cpu *c) {  // (QUESTTAKE, gate.inc)
     }
     quest_take_n = 0;
 }
+// (ORBCATCH, orbcatch.inc) the orbs of the shrines a partner's catch-up marked as done here
+static void sinv_orbcatch_frame(Cpu *c, uint64_t now) {
+    static int on_c = -1;
+    if (!env_on("SAVAGEWIND_COOP_ORBCATCH", &on_c) || !shared_prog_on() || shared_inv_on()) {
+        orbcatch_drop();
+        return;
+    }
+    if (!orbcatch.last_ns || sinv.in_n || local_paused() || spawn_hold() || framepace_in_event() || coop_save_busy()) return;
+    int32_t shrines, paid, n = orbcatch_take(now, &shrines, &paid);
+    if (!shrines) return;
+    LOG("[coop] sharedinv: caught up %d shrines without their spirit orbs, %d orbs already spent on the hearts / stamina "
+        "that came with them: %d given\n", (int)shrines, (int)paid, (int)n);
+    if (n <= 0) return;
+    int32_t had = pouch_count_of("Obj_DungeonClearSeal");
+    give_shared_item(c, "Obj_DungeonClearSeal", n);
+    int32_t has = pouch_count_of("Obj_DungeonClearSeal");
+    sinv.prev_orbs = has;
+    if (pickup_toast_on() && has > had && getdemo_mode() >= 0) getdemo_push("Obj_DungeonClearSeal");
+}
 static void sharedinv_frame(Cpu *c) {
     coop_net_set_share_prog(g_settings.coop_share_prog);
     coop_net_set_share_inv(g_settings.coop_share_inv);
@@ -1647,6 +1667,7 @@ static void sharedinv_frame(Cpu *c) {
     if (sinv_reload_restore(c)) return;
 
     sinv_drain_in(c, now);
+    sinv_orbcatch_frame(c, now);
     sinv_dish_drain(c);
 
     if (sinv.want_inv_snap && shared_inv_on() && (!sinv.last_inv_snap_ns || now - sinv.last_inv_snap_ns > SINV_SNAP_COOLDOWN_NS)) {
