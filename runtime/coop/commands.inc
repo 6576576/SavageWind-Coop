@@ -1560,6 +1560,10 @@ RT_ON_RESET(coop_reset) {
     memset(&stasis_cd, 0, sizeof stasis_cd);
     ice_mine_n = ice_copy_n = 0, ice_area = 0;
     if (clean_new) ice_gone_n = 0;
+    yigarep_take();
+    memset(yigarep, 0, sizeof yigarep);
+    yigarep_w = 0, yigarep_npc = 0, yigarep_inject = 0, yigarep_kill = 0;
+    yigarep_give();
     arrow_fly_reset();
     sharedinv_reset();
     rest_reset();

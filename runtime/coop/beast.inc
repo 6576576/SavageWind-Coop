@@ -114,7 +114,7 @@ static void shrine_count_frame(Cpu *c) {
     uint64_t now = plat_now_ns();
     if (now < next_ns) return;
     next_ns = now + 3000000000ull;
-    if (!env_on("SAVAGEWIND_COOP_SHRINECOUNT", &on_c) || !local_in_world() || event_running()) return;
+    if (!env_on("SAVAGEWIND_COOP_SHRINECOUNT", &on_c) || !local_in_world() || event_running() || coop_save_busy()) return;
     char area[96];
     local_area(area, sizeof area);
     if (strcmp(area, "MainField")) return;
@@ -549,7 +549,7 @@ static void beast_frame(Cpu *c) {
     if (now < next_ns) return;
     next_ns = now + 500000000ull;
     int b = beast_here();
-    if (b < 0 || !beast_on() || !local_in_world() || event_running()) { wrong_since = 0; return; }
+    if (b < 0 || !beast_on() || !local_in_world() || event_running() || coop_save_busy()) { wrong_since = 0; return; }
     int on = 0;
     char flag[96];
     for (int t = 0; t < 5; t++) {

@@ -756,11 +756,15 @@ static void sk_apply(Cpu *c, const char *why) {
         }
     LOG("[coop] session kills: %s: %d of %d enemy flags were off here, set again\n", why, set, sk_n);
 }
+static bool coop_save_busy(void);  // (hostsave.inc: #126 defer co-op GDT writes while BOTW saves)
 static void sk_frame(Cpu *c) {
     static bool was_in;
     static uint32_t players_was;
     bool in = local_in_world();
-    if (in && !was_in) sk_apply(c, "world loaded");
+    if (in && !was_in) {
+        if (coop_save_busy()) return;
+        sk_apply(c, "world loaded");
+    }
     was_in = in;
     if (!sk_on() || !coop_net_on()) { players_was = 0; return; }
     uint32_t players = coop_net_players(3.0);
@@ -1642,8 +1646,8 @@ static void world_frame(Cpu *c) {
         int len;
         uint8_t data[COOP_EVENT_DATA];
         int origin = 0;
-        for (int i = 0; i < 8 && local_in_world() && coop_net_next_event_from(&type, data, &len, &origin); i++)
-            world_event_from(c, type, data, len, origin);  // (they wait in the queue while we load)
+        for (int i = 0; i < 8 && local_in_world() && !coop_save_busy() && coop_net_next_event_from(&type, data, &len, &origin); i++)
+            world_event_from(c, type, data, len, origin);  // (they wait in the queue while we load or save)
     }
     gate_frame(c, now);
     if (now < next_ns) return;

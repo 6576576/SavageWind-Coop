@@ -1178,7 +1178,7 @@ static void sinv_loc_peer(const char *flag) {
 
 // Every frame in the world with Shared progression: apply the partner's places, then check 8 of ours for new ones.
 static void sinv_loc_frame(Cpu *c) {
-    if (!shared_prog_on() || !sinv_loc_on()) return;
+    if (!shared_prog_on() || !sinv_loc_on() || coop_save_busy()) return;
     char flag[40];
     int32_t v = 0;
     for (int i = 0; i < SINV_LOC_N; i++) {
@@ -1276,7 +1276,7 @@ static bool sinv_travel_peer(const char *flag, const float pos[3], const float m
 
 // Every frame in the world: set the partner's travel points, then look at one of ours for a new one (a full look: ~2.5 s).
 static void sinv_travel_frame(Cpu *c, uint64_t now) {
-    if (!sinv_travel_on()) return;
+    if (!sinv_travel_on() || coop_save_busy()) return;
     char flag[40], area[96];
     for (int i = 0; i < sinv_travel_n(); i++) {
         if (!strav.want_ns[i] || now < strav.want_ns[i]) continue;

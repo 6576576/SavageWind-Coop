@@ -9,6 +9,7 @@
 // the world after the load, +3 s; at most 60 s) those sends are skipped: breaks and vanished drops are dropped, flags
 // and weapon slots are taken as the new baseline. SAVAGEWIND_COOP_RELOADGUARD=0: off.
 #define RELOAD_EVENT "Demo025_2"
+#define RELOAD_GAMEOVER_EVENT "Demo006_0"
 #define RELOAD_WAKE_EVENT "Demo025_0"
 #define RELOAD_SETTLE_NS 3000000000ull
 #define RELOAD_MAX_NS 60000000000ull
@@ -31,7 +32,9 @@ static void reload_guard_frame(uint64_t now) {
     if (!env_on("SAVAGEWIND_COOP_RELOADGUARD", &on_c)) return;
     bool ev = framepace_in_event();
     const char *nm = ev ? framepace_event_name() : "";
-    if (ev && !strncmp(nm, RELOAD_EVENT, sizeof RELOAD_EVENT - 1)) {
+    bool reload_ev = ev && (!strncmp(nm, RELOAD_EVENT, sizeof RELOAD_EVENT - 1) ||
+                            !strncmp(nm, RELOAD_GAMEOVER_EVENT, sizeof RELOAD_GAMEOVER_EVENT - 1));
+    if (reload_ev) {
         if (!rguard.on) {
             LOG("[coop] reload: a save is loading (%s): nothing of the teardown is sent\n", nm);
             enemies_save_loaded();
