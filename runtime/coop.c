@@ -622,6 +622,7 @@ static struct {
     int ss_was; uint64_t ice_h, fire_h, shock_h, shock_end_ns;                                           // status_frame
     uint32_t status_unit; bool fire_shown, ice_shown;
 } avl = {.sw_was_anim = -1};
+static volatile int multi_in;  // (coop/multi.inc: game thread is swapping a remote player's context)
 static void environment_publish(Cpu *c, CoopState *s);
 static bool elemarrow_on(void);
 static uint8_t elemarrow_publish(uint64_t pa);

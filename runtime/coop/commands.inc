@@ -1560,6 +1560,7 @@ RT_ON_RESET(coop_reset) {
     memset(&stasis_cd, 0, sizeof stasis_cd);
     ice_mine_n = ice_copy_n = 0, ice_area = 0;
     if (clean_new) ice_gone_n = 0;
+    wb5_mem = 0, gearsnd_h = 0, actsnd_h = 0;
     arrow_fly_reset();
     sharedinv_reset();
     rest_reset();
