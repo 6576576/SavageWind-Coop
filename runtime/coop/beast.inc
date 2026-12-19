@@ -451,25 +451,52 @@ static void beast_rot_ev(const uint8_t *data, int len) {
 // (gate.inc whole_beast) and beast_frame below fixes its counter. SAVAGEWIND_COOP_BEASTCATCHUP=0: off.
 static void beast_catchup_frame(void) {
     static int on_c = -1;
-    static uint32_t sent_area;
+    static uint32_t sent_area, prev_peers, ann_area, ann_peers;
     static uint64_t next_ns;
     static int rounds;
     if (!env_on("SAVAGEWIND_COOP_BEASTCATCHUP", &on_c) || !beast_on() || !coop_net_on()) return;
     int b = beast_here();
+    if (b < 0 || !local_in_world()) { sent_area = 0, prev_peers = 0, ann_area = 0, ann_peers = 0, rounds = 0; return; }
     char area[96];
     uint32_t here = local_area(area, sizeof area);
-    CoopState rs;
-    double age = 99;
-    bool together = b >= 0 && local_in_world() && coop_net_get_remote(&rs, &age) && age < 2.0 &&
-                    (rs.flags & COOP_FLAG_IN_WORLD) && rs.area == here;
-    if (!together) { sent_area = 0, rounds = 0; return; }
     uint64_t now = plat_now_ns();
+    // (#114) While inside a Divine Beast, announce its map marker and travel point to any connected partner
+    // (on entering and whenever a new player joins), even when Shared progression / Shared cutscenes are off.
+    uint32_t live = coop_net_players(3.0);
+    if (live && (ann_area != here || (live & ~ann_peers))) {
+        ann_area = here, ann_peers = live;
+        EvWorld aw;
+        const char *prefixes[2] = {"Location_Remains", "Enter_Remains"};
+        for (int k = 0; k < 2; k++) {
+            memset(&aw, 0, sizeof aw);
+            memcpy(aw.pos, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
+            aw.area = here;
+            snprintf(aw.flag, sizeof aw.flag, "%s%s", prefixes[k], beast_tab[b].name);
+            coop_net_send_event(EV_WORLD, &aw, sizeof aw);
+        }
+        LOG("[coop] beast: announced %s map marker and travel point to connected players (mask %02x)\n",
+            beast_tab[b].name, live);
+    }
+    // (#124) Track ALL remote players in the same Divine Beast (not just primary partner: fixes 3-4P & split-screen)
+    uint32_t peers_here = 0;
+    int me = coop_net_my_id();
+    for (int pid = 0; pid < COOP_MAX_PLAYERS; pid++) {
+        if (pid == me || !(live >> pid & 1)) continue;
+        CoopState rs;
+        double age = 99;
+        coop_net_view(pid);
+        bool ok = coop_net_get_remote(&rs, &age) && age < 2.0 && (rs.flags & COOP_FLAG_IN_WORLD) && rs.area == here;
+        coop_net_view(-1);
+        if (ok) peers_here |= 1u << pid;
+    }
+    if (!peers_here) { sent_area = 0, prev_peers = 0, rounds = 0; return; }
+    if (sent_area != here || (peers_here & ~prev_peers)) rounds = 0;
+    prev_peers = peers_here;
     if (sent_area == here && (rounds >= 3 || now < next_ns)) return;
-    if (sent_area != here) rounds = 0;
     sent_area = here, next_ns = now + 10000000000ull, rounds++;
     EvWorld w;
     int sent = 0;
-    for (int t = 0; t <= 6; t++) {
+    for (int t = 0; t <= 7; t++) {
         memset(&w, 0, sizeof w);
         memcpy(w.pos, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
         w.area = here;
@@ -478,6 +505,8 @@ static void beast_catchup_frame(void) {
             snprintf(w.flag, sizeof w.flag, "MainFieldDungeon_FldObj_Terminal_A_01_%u", w.hashid);
         } else if (t == 5) {
             snprintf(w.flag, sizeof w.flag, "Access_AllTerminal%s", beast_tab[b].name);
+        } else if (t == 6) {
+            snprintf(w.flag, sizeof w.flag, "IsGet_App_%sRelic", beast_tab[b].name);
         } else {  // (the fight is on here: the partner starts its own, beast_appear_from_partner)
             char die[48];
             snprintf(die, sizeof die, "Die_PGanon%s", beast_tab[b].name);
@@ -487,16 +516,16 @@ static void beast_catchup_frame(void) {
         if (gdt_get_bool(w.flag) != 1) continue;
         if (coop_net_send_event(EV_WORLD, &w, sizeof w)) sent++;
     }
-    LOG("[coop] beast: catch-up %d/3 for the partner in the same beast (%s): %d progress flags sent\n", rounds,
-        beast_tab[b].name, sent);
+    LOG("[coop] beast: catch-up %d/3 for partners (%02x) in the same beast (%s): %d progress flags sent\n", rounds,
+        peers_here, beast_tab[b].name, sent);
 }
 
 // A player who comes into the beast while the partner's boss fight is on (rejoined mid-fight) has no boss in their
 // world: Appear_PGanon<Beast> is each game's own and set by its own control unit flow, and set raw it gives no boss body
-// (2026-11-12 probes). So the partner's Appear_PGanon<Beast> (sent by the catch-up above) starts that flow here,
+// (2026-11-12 probes). So the partner's Appear_PGanon<Beast> (sent by the catch-up above or live) starts that flow here,
 // Demo044_0 ClearRemains<Beast>, once our counter is 0 and no event runs: it plays the boss's intro and puts the boss in
 // our world; the enemy sync then has it follow the partner's. Not sent back (story.inc: beast_join_quiet).
-static struct { int b; bool pending; uint64_t since, quiet_until; } beast_join = {-1, false, 0, 0};
+static struct { int b; bool pending; uint64_t since, quiet_until, retry_ns; } beast_join = {-1, false, 0, 0, 0};
 static bool beast_join_quiet(void) { return beast_join.quiet_until && plat_now_ns() < beast_join.quiet_until; }
 static bool beast_appear_from_partner(const char *flag, uint32_t area) {
     if (strncmp(flag, "Appear_PGanon", 13)) return false;
@@ -509,13 +538,14 @@ static bool beast_appear_from_partner(const char *flag, uint32_t area) {
     snprintf(f, sizeof f, "Die_PGanon%s", beast_tab[b].name);
     if (gdt_get_bool(flag) == 1 || gdt_get_bool(f) == 1) return true;  // (our fight runs or is over)
     if (!beast_join.pending) LOG("[coop] beast: the partner's boss fight is on (%s): our own start waits for a calm moment\n", flag);
-    if (!beast_join.pending) beast_join.since = plat_now_ns();
+    if (!beast_join.pending) beast_join.since = plat_now_ns(), beast_join.retry_ns = 0;
     beast_join.b = b, beast_join.pending = true;
     return true;
 }
 static void beast_join_frame(Cpu *c) {
     if (!beast_join.pending) return;
     uint64_t now = plat_now_ns();
+    if (now < beast_join.retry_ns) return;
     int b = beast_here();
     char f[48], cnt[48];
     if (b != beast_join.b || now - beast_join.since > 60000000000ull) {
@@ -527,14 +557,20 @@ static void beast_join_frame(Cpu *c) {
     if (gdt_get_bool(f) == 1) { beast_join.pending = false; return; }  // (started here meanwhile)
     snprintf(cnt, sizeof cnt, "Counter_Terminal%s", beast_tab[b].name);
     int32_t n = 5;
-    if (!local_in_world() || event_running() || !gdt_get_s32(cnt, &n) || n > 0) return;  // (the catch-up fixes it first)
+    if (!local_in_world() || local_paused() || spawn_hold() || event_running() || !gdt_get_s32(cnt, &n) || n > 0)
+        return;  // (the catch-up fixes the terminal counter and waits for a calm, unpaused frame)
     char entry[48];
     snprintf(entry, sizeof entry, "ClearRemains%s", beast_tab[b].name);
     beast_join.quiet_until = now + 90000000000ull;
     bool ok = event_start(c, LD64(player_info_ptr() + 0x60), "Demo044_0", entry);
-    if (!ok) beast_join.quiet_until = 0;
-    beast_join.pending = false;
-    LOG("[coop] beast: the partner's boss fight is on: our own start Demo044_0 / %s: %s\n", entry, ok ? "started" : "refused");
+    if (ok) {
+        beast_join.pending = false;
+    } else {
+        beast_join.quiet_until = 0;
+        beast_join.retry_ns = now + 500000000ull;  // (#124: retry instead of dropping the boss permanently)
+    }
+    LOG("[coop] beast: the partner's boss fight is on: our own start Demo044_0 / %s: %s\n", entry,
+        ok ? "started" : "refused (will retry)");
 }
 
 static void beast_frame(Cpu *c) {
@@ -547,7 +583,7 @@ static void beast_frame(Cpu *c) {
     static uint64_t next_ns, wrong_since;
     uint64_t now = plat_now_ns();
     if (now < next_ns) return;
-    next_ns = now + 500000000ull;
+    next_ns = now + (beast_join.pending ? 250000000ull : 500000000ull);
     int b = beast_here();
     if (b < 0 || !beast_on() || !local_in_world() || event_running()) { wrong_since = 0; return; }
     int on = 0;
@@ -563,7 +599,8 @@ static void beast_frame(Cpu *c) {
     int32_t want = 5 - on;
     if (cur == want) { wrong_since = 0; return; }
     if (!wrong_since) { wrong_since = now; return; }
-    if (now - wrong_since < 2000000000ull) return;
+    uint64_t settle = beast_join.pending ? 250000000ull : 2000000000ull;
+    if (now - wrong_since < settle) return;
     wrong_since = 0;
     bool ok = gdt_set_s32(c, counter, want);
     LOG("[coop] beast: %d of 5 terminals on (some by the other player): %s %d -> %d%s\n", on, counter, cur, want,

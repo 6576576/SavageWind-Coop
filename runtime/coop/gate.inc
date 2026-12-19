@@ -165,6 +165,7 @@ static struct {
 } session_world_flags[SESSION_FLAGS_MAX];
 static int session_world_flag_n;
 static int32_t session_korok_max = -1;
+static uint8_t session_beast_loc;  // (#114: bit b = Location_Remains<beast_tab[b]> restored on death reload)
 static bool reloadsync_on(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_RELOADSYNC") && !strcmp(getenv("SAVAGEWIND_COOP_RELOADSYNC"), "0"));
@@ -2697,6 +2698,19 @@ static void reloadsync_apply(Cpu *c, uint64_t now) {
     if (session_korok_max > 0 && gdt_get_s32("HiddenKorok_Number", &kn) && kn >= 0 && kn < session_korok_max) {
         bool ok = gdt_set_s32(c, "HiddenKorok_Number", session_korok_max);
         LOG("[coop] reloadsync: restored HiddenKorok_Number %d -> %d%s\n", kn, session_korok_max, ok ? "" : " (set refused)");
+    }
+    if (session_beast_loc) {  // (#114: keep Divine Beast map markers across death reloads)
+        static const char *const bn[4] = {"Water", "Fire", "Wind", "Electric"};
+        for (int b = 0; b < 4; b++) {
+            if (!(session_beast_loc & (1u << b))) continue;
+            char bf[32];
+            snprintf(bf, sizeof bf, "Location_Remains%s", bn[b]);
+            int32_t bv = 0;
+            if (gdt_get_s32(bf, &bv) && bv <= 0) {
+                bool ok = gdt_set_s32(c, bf, 1);
+                LOG("[coop] reloadsync: restored %s 0 -> 1%s\n", bf, ok ? "" : " (set refused)");
+            }
+        }
     }
 }
 
