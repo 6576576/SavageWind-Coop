@@ -442,10 +442,25 @@ static bool korok_direct_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_KOROKDIRECT", &on);
 }
+// (#31, comments 70/72: +1 duplicate Korok seed after crash-before-save or KOROKDIRECT race)
+// Check whether this Korok is already marked found in our save (either Ground or Fly).
+static bool korok_flag_set(uint32_t hash) {
+    if (!hash) return false;
+    char f[64];
+    snprintf(f, sizeof f, "MainField_Npc_HiddenKorokGround_%u", hash);
+    if (gdt_get_bool(f) == 1) return true;
+    snprintf(f, sizeof f, "MainField_Npc_HiddenKorokFly_%u", hash);
+    return gdt_get_bool(f) == 1;
+}
 // 2: it is out (found, or its scene is pending), 1: something was turned on (look again), 0: not here (yet), -1: left alone
 static int korok_direct(Cpu *c, uint32_t hash) {
     uint64_t a = korok_actor_here(c, hash), r = a ? wp_find_ai(a, KOR_ROOT_VT) : 0;
     if (!r) return 0;
+    if (korok_flag_set(hash)) {  // (#31: already counted here; never trigger a duplicate Demo017_0 seed)
+        ST8(r + 0x80, 1);
+        ST8(r + 0x82, 0);
+        return 2;
+    }
     if (LD8(r + 0x80) || LD8(r + 0x82)) return 2;
     if (in_guest(LD64(r + 0x70)) && LD8(LD64(r + 0x70))) return -1;  // (IsInvisibleKorok, hide-and-seek: KOROKSTAND's)
     if (LD8(a + 0x64) == 1) {  // started, not found: it waits to be examined
@@ -460,12 +475,24 @@ static int korok_direct(Cpu *c, uint32_t hash) {
     return 1;
 }
 static struct { CoopKorok k; uint64_t first_ns, next_ns; int tries; bool used, made; } kor_in[8];
+static struct { CoopKorok k; bool used; } kor_later[32];
+static void korok_cancel(uint32_t hash) {
+    if (!hash) return;
+    for (int i = 0; i < 8; i++)
+        if (kor_in[i].used && kor_in[i].k.hashid == hash) kor_in[i].used = false;
+    for (int i = 0; i < 32; i++)
+        if (kor_later[i].used && kor_later[i].k.hashid == hash) kor_later[i].used = false;
+}
 static void korok_ev(const uint8_t *data, int len, int origin) {
     if (!korok_appear_on() || len != (int)sizeof(CoopKorok)) return;
     CoopKorok k;
     memcpy(&k, data, sizeof k);
     if (!coop_korok_ok(&k)) { LOG("[coop] korok: bad event dropped\n"); return; }
     korok_mark_sent(k.hashid);  // (ours appearing from it is no news for them)
+    if (korok_flag_set(k.hashid)) {
+        LOG("[coop] korok: player %d found Korok %u, already found here: skipped (no duplicate seed)\n", origin, k.hashid);
+        return;
+    }
     int slot = 0;
     for (int i = 0; i < 8; i++) {
         if (kor_in[i].used && kor_in[i].k.hashid == k.hashid) return;  // (already on it)
@@ -479,7 +506,6 @@ static void korok_ev(const uint8_t *data, int len, int origin) {
 // there when we went to see it) A find heard while we were farther than the share radius
 // (or in another area) was dropped: our seed counted, our Korok stayed hidden for good. Now it is kept for the session
 // (up to 32) and shown when our player comes within the share radius in that area. SAVAGEWIND_COOP_KOROKLATER=0: off.
-static struct { CoopKorok k; bool used; } kor_later[32];
 static bool korok_later_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_KOROKLATER", &on);
@@ -589,6 +615,12 @@ static void korok_frame(Cpu *c) {
     for (int i = 0; i < 8; i++) {
         if (!kor_in[i].used || now < kor_in[i].next_ns) continue;
         CoopKorok *k = &kor_in[i].k;
+        if (korok_flag_set(k->hashid)) {  // (#31: already counted in our save; do not trigger a duplicate Demo017_0)
+            uint64_t a = korok_actor_here(c, k->hashid), r = a ? wp_find_ai(a, KOR_ROOT_VT) : 0;
+            if (r) ST8(r + 0x80, 1), ST8(r + 0x82, 0);
+            kor_in[i].used = false;
+            continue;
+        }
         if (now - kor_in[i].first_ns > 30000000000ull) { kor_in[i].used = false; continue; }
         char area[64];
         const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);

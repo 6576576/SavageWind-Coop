@@ -738,6 +738,7 @@ void rt_coop_game_frame(void) {
     if (active) lookvoice_pause_frame();  // (LVPAUSE, #116: the partner's look voice stops while a menu is open here)
     if (!active) __atomic_store_n(&lightning_mode, LIGHTNING_NATIVE, __ATOMIC_RELEASE);
     if (!active) hostsave_idle(gc);  // (118, HOSTSAVE: a SaveProhibition we set is cleared when co-op stops)
+    if (!active && gc && code_matches()) shrine_count_frame(gc);  // (#72: repair stuck co-op saves on solo load too)
     {
         float lpos[3] = {0}, cam_r[3] = {1, 0, 0};
         bool inw = active && local_in_world() && player_pos(lpos);

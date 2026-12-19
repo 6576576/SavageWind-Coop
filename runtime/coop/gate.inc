@@ -272,6 +272,7 @@ static bool questbusy_hold(const char *flag);  // (QUESTBUSY: below)
 static int kor_hold_last = -1;  // (KOROKOWN, korok.inc: the held share the following EV_ITEMs belong to)
 static bool korok_share_hold(Cpu *c, const EvWorld *w);
 static bool korok_hold_item(const EvItem *it);
+static void korok_cancel(uint32_t hash);  // (korok.inc: #31 cancel pending KOROKDIRECT once EV_WORLD counts the seed)
 static bool chest_is_ours_now(uint64_t a, uint32_t hid);  // (CHESTMINE, below)
 static bool shared_inv_on(void);
 static bool sharedinv_handles_name(const char *name);
@@ -519,6 +520,7 @@ static void getdemo_frame(Cpu *c) {
 // mixed up with it (orb_wait.other: always given). SAVAGEWIND_COOP_ORBOWN=0: off.
 static struct { uint32_t area; int32_t had; char name[16]; } orb_enter;
 static char peer_clear_name[16];  // ("Dungeon047": the shrine of the last clear flag the partner sent)
+static bool peer_clear_done_before;  // (#31: Clear_<peer_clear_name> was already 1 before CompleteTreasure arrived)
 static int orbown_c = -1;
 static struct { int count, other; int32_t had; uint64_t until_ns; } orb_wait;  // (shared spirit orb held in a shrine)
 // (2026-11-29, GitHub #2, MENUSHARE) Shared items / Korok seeds arriving while the receiver has a pause / inventory
@@ -972,7 +974,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         // own item, then took the other's too: the pants twice.) A chest or placed item whose flag is already on here
         // was already taken here (by us, or shared earlier): its items are not given again.
         // (2026-11-15: the same for a shrine's clear - our own closing scene already gave our spirit orb.)
-        if ((w.hashid || !strncmp(w.flag, "Clear_Dungeon", 13)) && gdt_get_bool(w.flag) == 1) {
+        if ((w.hashid || !strncmp(w.flag, "Clear_Dungeon", 13) || !strncmp(w.flag, "CompleteTreasure_Dungeon", 24)) &&
+            gdt_get_bool(w.flag) == 1) {
             peer_world_taken = false;
             LOG("[coop] share from the other player: %s - already taken here too (both took it): items not given twice\n",
                 w.flag);
@@ -1014,14 +1017,20 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         }
         peer_world_chest = w.hashid && strstr(w.flag, "_TBox_");
         peer_world_map = w.hashid != 0;
+        peer_clear_done_before = false;
         if (!strncmp(w.flag, "Clear_Dungeon", 13)) snprintf(peer_clear_name, sizeof peer_clear_name, "%.15s", w.flag + 6);
         // (ORBNAME, GitHub #31 2026-12-18: the partner got one orb too many after Kakariko's shrine) The orb can come with
         // CompleteTreasure_DungeonNNN, before Clear_DungeonNNN: the shrine's name is taken from that flag too, or the orb
         // was counted as another shrine's and given on top of our own. SAVAGEWIND_COOP_ORBNAME=0: off.
         static int orbname_c = -1;
-        if (!strncmp(w.flag, "CompleteTreasure_Dungeon", 24) && env_on("SAVAGEWIND_COOP_ORBNAME", &orbname_c))
+        if (!strncmp(w.flag, "CompleteTreasure_Dungeon", 24) && env_on("SAVAGEWIND_COOP_ORBNAME", &orbname_c)) {
             snprintf(peer_clear_name, sizeof peer_clear_name, "%.15s", w.flag + 17);
+            char cf[32];
+            snprintf(cf, sizeof cf, "Clear_%s", peer_clear_name);
+            if (gdt_get_bool(cf) == 1) peer_clear_done_before = true;
+        }
         gdt_set_bool(c, w.flag, true);
+        if (w.hashid && strstr(w.flag, "_Npc_HiddenKorok")) korok_cancel(w.hashid);
         if (!w.hashid) quest_take_note(w.flag);  // (QUESTTAKE)
         session_flag_record(w.flag, w.hashid, w.area);
         applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
@@ -1150,14 +1159,19 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         // the shared one is not given. SAVAGEWIND_COOP_ORBWAIT=0: off.
         char area[96];
         local_area(area, sizeof area);
+        if (!strcmp(it.name, "Obj_DungeonClearSeal") && peer_clear_done_before) {
+            LOG("[coop] share from the other player: spirit orb skipped (%s already cleared here)\n", peer_clear_name);
+            return;
+        }
         if (!strcmp(it.name, "Obj_DungeonClearSeal") && !strncmp(area, "CDungeon", 8) && look_on("SAVAGEWIND_COOP_ORBWAIT")) {
             orb_wait.until_ns = plat_now_ns() + 180000000000ull;
             if (env_on("SAVAGEWIND_COOP_ORBOWN", &orbown_c) && orb_enter.area == crc_of(area) && orb_enter.had >= 0) {
                 orb_wait.had = orb_enter.had;
                 if (strcmp(peer_clear_name, orb_enter.name)) orb_wait.other += it.count;
-                else orb_wait.count += it.count;
+                else if (orb_wait.count < 1) orb_wait.count = 1;
             } else {
-                orb_wait.count += it.count, orb_wait.had = pouch_count_of(it.name);
+                if (orb_wait.count < 1) orb_wait.count = 1;
+                orb_wait.had = pouch_count_of(it.name);
             }
             LOG("[coop] share from the other player: spirit orb x%d waits until we leave the shrine (we have %d)\n",
                 it.count, orb_wait.had);
@@ -1252,16 +1266,16 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
         wildlife_event(c, type, data, len, origin);
         return;
     }
-    static bool taken[8], chest[8];
+    static bool taken[8], chest[8], clear_done[8];
     int o = origin & 7;
     bool other = origin >= 0 && origin != coop_net_partner_id();
-    peer_world_taken = taken[o], peer_world_chest = chest[o];
+    peer_world_taken = taken[o], peer_world_chest = chest[o], peer_clear_done_before = clear_done[o];
     if (other) coop_net_view(origin);
     world_ev_origin = origin;
     world_event(c, type, data, len);
     world_ev_origin = -1;
     if (other) coop_net_view(-1);
-    taken[o] = peer_world_taken, chest[o] = peer_world_chest;
+    taken[o] = peer_world_taken, chest[o] = peer_world_chest, clear_done[o] = peer_clear_done_before;
 }
 
 // An item shared by the other player into our pouch (the game's pouch add), kept out of our own pouch diff.

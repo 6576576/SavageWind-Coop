@@ -91,13 +91,16 @@ static bool gdt_set_s32(Cpu *c, const char *name, int32_t val) {
 static void shrine_king_flags(Cpu *c, int32_t count) {
     static int on_c = -1;
     if (count < 1 || !env_on("SAVAGEWIND_COOP_PLATEAUKING", &on_c) || gdt_get_bool("FindDungeon_Ready") != 1) return;
-    const char *flag = gdt_get_bool("Dungeon_Clear_1") == 0 ? "Dungeon_Clear_1"
-                     : count >= 4 && gdt_get_bool("FindDungeon_1stClear") == 1 && gdt_get_bool("Dungeon_Clear_4") == 0
-                         ? "Dungeon_Clear_4" : NULL;
-    if (!flag) return;
-    bool ok = gdt_set_bool(c, flag, true);
-    LOG("[coop] shrine count: %d shrines cleared but %s was off (a partner's shrine): set (%s)\n", count, flag,
-        ok ? "ok" : "failed");
+    if (gdt_get_bool("Dungeon_Clear_1") == 0) {
+        bool ok = gdt_set_bool(c, "Dungeon_Clear_1", true);
+        LOG("[coop] shrine count: %d shrines cleared but Dungeon_Clear_1 was off (a partner's shrine): set (%s)\n", count,
+            ok ? "ok" : "failed");
+    }
+    if (count >= 4 && gdt_get_bool("FindDungeon_1stClear") == 1 && gdt_get_bool("Dungeon_Clear_4") == 0) {
+        bool ok = gdt_set_bool(c, "Dungeon_Clear_4", true);
+        LOG("[coop] shrine count: %d shrines cleared but Dungeon_Clear_4 was off (a partner's shrine): set (%s)\n", count,
+            ok ? "ok" : "failed");
+    }
 }
 
 // (#72, 2026-12-05) The old man on the plateau decides "how many shrines are done" by the saved s32
@@ -109,18 +112,21 @@ static void shrine_king_flags(Cpu *c, int32_t count) {
 static void shrine_count_frame(Cpu *c) {
     static uint64_t next_ns;
     static int on_c = -1;
-    static uint32_t crcs[200];
+    static uint32_t crcs[120];
     static int ncrc;
-    uint64_t now = plat_now_ns();
-    if (now < next_ns) return;
-    next_ns = now + 3000000000ull;
-    if (!env_on("SAVAGEWIND_COOP_SHRINECOUNT", &on_c) || !local_in_world() || event_running()) return;
+    if (!env_on("SAVAGEWIND_COOP_SHRINECOUNT", &on_c) || !local_in_world()) { next_ns = 0; return; }
     char area[96];
     local_area(area, sizeof area);
-    if (strcmp(area, "MainField")) return;
+    if (strcmp(area, "MainField")) { next_ns = 0; return; }  // (run immediately on stepping out of a shrine)
+    if (event_running()) return;
+    uint64_t now = plat_now_ns();
+    if (now < next_ns) return;
+    next_ns = now + 1000000000ull;
     if (!ncrc) {
         char nm[32];
-        for (int i = 0; i < 200; i++) snprintf(nm, sizeof nm, "Clear_Dungeon%03d", i), crcs[ncrc++] = crc_of(nm);
+        // Only the 120 base-game shrines (Dungeon000..Dungeon119) increment DungeonClearCounter;
+        // the 16 DLC Champions' Ballad shrines (Dungeon120..Dungeon135) do not.
+        for (int i = 0; i < 120; i++) snprintf(nm, sizeof nm, "Clear_Dungeon%03d", i), crcs[ncrc++] = crc_of(nm);
     }
     uint64_t mgr = LD64(A_GDT_MGR), tp = in_guest(mgr) ? LD64(mgr + 0xc00) : 0;
     if (!in_guest(tp)) return;
@@ -136,13 +142,13 @@ static void shrine_count_frame(Cpu *c) {
     }
     int32_t have = 0;
     if (!gdt_get_s32("DungeonClearCounter", &have)) return;
-    if (have >= cleared) {
-        shrine_king_flags(c, have);
-        return;
+    if (have < cleared) {
+        bool ok = gdt_set_s32(c, "DungeonClearCounter", cleared);  // (the store shows it from the next frame)
+        LOG("[coop] shrine count: %d shrines cleared but the shrine counter was %d (a partner's shrine): set to %d (%s)\n",
+            cleared, have, cleared, ok ? "ok" : "failed");
+        have = cleared;
     }
-    bool ok = gdt_set_s32(c, "DungeonClearCounter", cleared);  // (the store shows it from the next frame)
-    LOG("[coop] shrine count: %d shrines cleared but the shrine counter was %d (a partner's shrine): set to %d (%s)\n",
-        cleared, have, cleared, ok ? "ok" : "failed");
+    shrine_king_flags(c, have);
 }
 
 static struct { volatile int pending; char name[64]; int set; int32_t value; } s32_dev;  // `coop s32 <name> [value]`
