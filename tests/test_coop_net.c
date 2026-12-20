@@ -1377,6 +1377,7 @@ static int multi_guest_main(void) {
 #include "test_coop_multiworld.inc"  // (58) `multi-world`, `multi-world-guest`
 #include "test_coop_multitarget.inc"  // (60) `multi-target`, `multi-target-guest`
 #include "test_coop_multihandover.inc"  // (n6) `multi-handover`
+#include "test_coop_farhost.inc"  // (#145) `multi-farhost`
 #include "test_coop_dishmulti.inc"  // (DISHINV) `multi-dish`, `multi-dish-guest`, `utf8`
 // `test_coop_net names` (protocol 62): player names and ping, both as the host and (after coop_net_stop, in the same
 // process) as a guest started from a config (the co-op menu's way), plus the field checks.
@@ -1540,6 +1541,8 @@ static int rejoin_main(void) {
 
 int main(int argc, char **argv) {
     _putenv("SAVAGEWIND_COOP_BIND=127.0.0.1");
+    // (the fake guests never send a full-size packet: after 2.5 s MTUCHUNK would split what they get, which they cannot join)
+    if (argc > 1 && !strncmp(argv[1], "multi", 5)) _putenv("SAVAGEWIND_COOP_MTU=0");
     if (argc > 1 && !strcmp(argv[1], "rejoin")) return rejoin_main();
     if (argc > 1 && !strcmp(argv[1], "upnp")) return upnp_main();
     if (argc > 1 && !strcmp(argv[1], "names")) return names_main();
@@ -1548,6 +1551,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "utf8")) return utf8_main();
     if (argc > 1 && !strcmp(argv[1], "multi-world")) return multiworld_main();
     if (argc > 1 && !strcmp(argv[1], "multi-target")) return multitarget_main();
+    if (argc > 1 && !strcmp(argv[1], "multi-farhost")) return farhost_main();
     if (argc > 1 && !strcmp(argv[1], "multi-handover")) return multihandover_main();
     if (argc > 1 && !strcmp(argv[1], "multi-target-guest")) return multitarget_guest_main();
     if (argc > 1 && !strcmp(argv[1], "multi-objects")) return multiobj_main();

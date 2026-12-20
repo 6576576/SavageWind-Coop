@@ -554,6 +554,30 @@ static float downed_partner_secs(int pid);     // (downed.inc)
 static bool downed_partner_near(int pid);      // (downed.inc)
 static float downed_partner_progress(int pid); // (downed.inc)
 static float downed_self_secs(void);           // (downed.inc)
+// (FARARROW, issue #145) The players with no avatar here: rav[] holds only those drawn, and an extra player (3+ players)
+// is drawn only within MULTI_KEEP_M, so a teammate farther away had no arrow while the far world partner kept one. They
+// are listed here with no actor and their sent position; rav[] itself stays as it is (arrows.inc, enemies.inc aim at its
+// actors). SAVAGEWIND_COOP_FARARROW=0: off.
+static int looks_far_players(struct RemoteAv *out, int max) {
+    static int on_c = -1;
+    if (!env_on("SAVAGEWIND_COOP_FARARROW", &on_c)) return 0;
+    uint32_t live = coop_net_players(3.0);
+    int me = coop_net_my_id(), n = 0;
+    for (int i = 0; i < rav_n; i++)
+        if (rav[i].pid >= 0 && rav[i].pid < COOP_MAX_PLAYERS) live &= ~(1u << rav[i].pid);
+    for (int p = 0; p < COOP_MAX_PLAYERS && n < max; p++) {
+        if (p == me || !(live >> p & 1)) continue;
+        struct RemoteAv *r = &out[n];
+        double age = 99;
+        memset(r, 0, sizeof *r);
+        r->pid = p;
+        coop_net_view(p);
+        r->fresh = coop_net_get_remote(&r->rs, &age) && age < 3.0;
+        coop_net_view(-1);
+        if (r->fresh) n++;
+    }
+    return n;
+}
 // Game thread, after rav_update
 static void looks_tags_frame(Cpu *c) {
     CoopNameTag t[COOP_MAX_PLAYERS];
@@ -635,8 +659,10 @@ static void looks_tags_frame(Cpu *c) {
     uint32_t here = cam_ok ? local_area(area_buf, sizeof area_buf) : 0;
     uint64_t now = plat_now_ns();
     uint32_t seen_mask = 0;
-    for (int i = 0; cam_ok && i < rav_n; i++) {
-        const struct RemoteAv *ra = &rav[i];
+    static struct RemoteAv far_av[COOP_MAX_PLAYERS];
+    int nfar = cam_ok && (arrow_mode == 1 || arrow_mode == 2) ? looks_far_players(far_av, COOP_MAX_PLAYERS) : 0;
+    for (int i = 0; cam_ok && i < rav_n + nfar; i++) {
+        const struct RemoteAv *ra = i < rav_n ? &rav[i] : &far_av[i - rav_n];
         if (!ra->fresh || ra->pid < 0 || ra->pid >= COOP_MAX_PLAYERS || !(ra->rs.flags & COOP_FLAG_IN_WORLD))
             continue;
         if (here && ra->rs.area != here) continue;

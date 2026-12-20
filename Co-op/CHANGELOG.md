@@ -1,5 +1,18 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.9.5 (2026-12-20)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 to 0.6.9.4. Both fixes are for rooms
+with three or more players. The co-op files are not rebuilt. Found thanks to Jesswjj's report (#145).
+
+#### Fixed
+- **Two players far from the host fought different copies of the same enemy**: this happened when the host was in a busy
+  place, such as a village, or had hit that enemy earlier and left. Now one of the two games controls the enemy and the
+  other follows it. The host needs the new version.
+- **No partner arrow for a far teammate**: past about 250 to 300 m, the arrow only pointed at the host (and, for the host,
+  at one player). It now points at every teammate in the same area, at any distance. Each player who wants to see it needs
+  the new version.
+
 ## 0.6.9.4 (2026-12-19)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 to 0.6.9.3, but everyone should
