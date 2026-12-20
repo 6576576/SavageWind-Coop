@@ -45,7 +45,10 @@
 | 🌦️ **One world** | Time of day, weather, chests and items picked up near each other, cut trees and grass, fires, map pins, Captured Memories, story, shrine and Divine Beast progress. Random enemies and animals are shared too. |
 | 🎬 **Story moments together** | Shrine doors, the monk at the end of a shrine and many cutscenes play for both players at the same time. |
 | 🍲 **Help each other** | Hand a cooked dish to a friend standing next to you, or light your torch from theirs. |
-| 🔌 **Easy hosting** | The game opens the co-op port on your router by itself (UPnP) and shows the address to send your friends. |
+| 🤝 **Share as much as you like** | The host can turn on **Shared progression** (shrines and their orbs, towers, hearts, stamina and quests, however far apart you are), **Shared inventory** and **Share rupees**. All off by default. |
+| 🎲 **House rules** | Host options: enemy life per player, **Extra enemies** (x2 to x4), player damage, **Live world in menus** (pausing doesn't stop the fight) and **Host saves for everyone**. |
+| 🌀 **Teleport to partner** | Jump to your partner from the pause menu or by picking their arrow on the map. |
+| 🔌 **Easy hosting** | The game opens the co-op port on your router by itself (UPnP) and shows the address to send your friends. Steam friends can also connect through **Steam** with no router port (experimental). |
 | 💾 **Your save is safe** | Co-op plays on its own copy of your save; your normal save is never changed. |
 
 <div align="center">

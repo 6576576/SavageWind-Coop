@@ -139,6 +139,8 @@ Each player plays their own copy of the game; the mod keeps the important parts 
   weapons, shields, bows and armor (cooked meals still use **Give a dish**). Joining or turning these on reconciles
   existing items, Koroks, orbs, hearts, stamina, shrines and towers to the higher count (never lowering anyone's),
   updates stackable items live even while paused, and shows the right-side pickup popup on live gains.
+- **Share rupees** (Options > Co-op, host's choice, **Off** by default; needs **Shared inventory**): rupees picked up or
+  spent apply to everyone.
 - **Campfire / bed rest** (Options > Co-op, host's choice; protocol 107): **Vote (all players)** (default) prompts
   partners for 15 seconds (**Hold D-Pad Down**) before advancing time together; **Host only** lets only the host rest.
 - **Shared cutscenes** (Options > Co-op, host's choice): **On**, story cutscenes play for every player nearby at once;
@@ -156,9 +158,9 @@ Each player plays their own copy of the game; the mod keeps the important parts 
   **On**, only the host saves and loads. When the host saves, every player's game saves too; when the host loads a
   save, everyone loads the save made at the same moment (a player who has none loads their newest). The others can't
   save or load themselves while it is on. Everyone keeps their own save files.
-- **Extra enemies** (Options > Co-op > **Rules** tab, host's choice, **Off** by default, experimental): **1 / 2 / 3
-  more** adds that many more Bokoblins, Moblins, Lizalfos, Chuchus or Keese next to each one near the players, with
-  the same weapons, for harder fights with more players. Bosses and big enemies are not multiplied.
+- **Extra enemies** (Options > Co-op > **Rules** tab, host's choice, **Off** by default, experimental): **x2**
+  doubles each group of Bokoblins, Moblins, Lizalfos, Chuchus or Keese near the host, **x3** triples it and **x4** makes
+  it four times as big, with the same weapons, for harder fights with more players. Bosses and big enemies are not multiplied.
 - **Lynels:** the Ploymus Mountain Lynel and the Coliseum Ruins Lynel are the same Lynel for everyone (at the
   Coliseum, the host's Lynel is used). Wild horses are each player's own; the horse you ride is shown to the others.
 - **HUD scaling** (Options > Co-op > **Player** tab, or pause menu > System > Options > **Gameplay**; each player
