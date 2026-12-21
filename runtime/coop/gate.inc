@@ -325,6 +325,7 @@ static bool questbusy_hold(const char *flag);  // (QUESTBUSY: below)
 static int kor_hold_last = -1;  // (KOROKOWN, korok.inc: the held share the following EV_ITEMs belong to)
 static bool korok_share_hold(Cpu *c, const EvWorld *w);
 static bool korok_hold_item(const EvItem *it);
+static void korok_note_shared(uint32_t hash);  // (korok.inc: #31 flag turned 0->1 by partner share this session)
 static bool chest_is_ours_now(uint64_t a, uint32_t hid);  // (CHESTMINE, below)
 static bool shared_inv_on(void);
 static bool sharedinv_handles_name(const char *name);
@@ -1142,6 +1143,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             if (gdt_get_bool(cf) == 1) peer_clear_done_before = true;
         }
         gdt_set_bool(c, w.flag, true);
+        if (w.hashid && strstr(w.flag, "_Npc_HiddenKorok")) korok_note_shared(w.hashid);
         if (global_prog) orbcatch_flag(w.flag, area, plat_now_ns());
         if (!w.hashid) quest_take_note(w.flag);  // (QUESTTAKE)
         session_flag_record(w.flag, w.hashid, w.area);

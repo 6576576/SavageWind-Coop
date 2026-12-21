@@ -2475,13 +2475,14 @@ static void take_remote_enemies(int L, const CoopEnemyPacket *p) {
             w->en[k].flags = p->e[i].flags & (COOP_ENEMY_POS | COOP_ENEMY_LOADED | COOP_ENEMY_GUEST_RUNS | COOP_ENEMY_SPAWNED |
                                               COOP_ENEMY_LOOK | COOP_ENEMY_LOOK_PARTNER | COOP_ENEMY_LOOK_BATTLE |
                                               COOP_ENEMY_MTXPOS | COOP_ENEMY_LOOK_PID | COOP_ENEMY_LOOK_PID_MASK |
-                                              COOP_ENEMY_NOTICED | COOP_ENEMY_HITKIND | COOP_ENEMY_HIT_KIND_MASK |
+                                              COOP_ENEMY_STALRESET | COOP_ENEMY_NOTICED | COOP_ENEMY_HITKIND | COOP_ENEMY_HIT_KIND_MASK |
                                               COOP_ENEMY_HIT_POW_MASK);
             if (!(w->en[k].flags & COOP_ENEMY_LOOK)) w->en[k].flags &= ~(COOP_ENEMY_LOOK_PID | COOP_ENEMY_LOOK_PID_MASK);
             if (!(w->en[k].flags & COOP_ENEMY_HITKIND))  // (HITKIND: kind / power only with their flag)
                 w->en[k].flags &= ~(COOP_ENEMY_HIT_KIND_MASK | COOP_ENEMY_HIT_POW_MASK);
             // The host can relay another guest's status even when the enemy is unloaded on the host.
             if (!host_mode || (w->en[k].flags & COOP_ENEMY_LOADED)) w->en[k].flags |= p->e[i].flags & COOP_ENEMY_ELEM_MASK;
+            if (host_mode) w->en[k].flags |= p->e[i].flags & COOP_ENEMY_BUSY;  // (ENEMYEVENT: only a guest says it)
             w->flags_seq[k] = p->seq;
             w->heard[k] = plat_now_ns();
         }
@@ -2676,6 +2677,7 @@ static void pack_relayed(int g, CoopEnemyPacket *q, uint64_t now, int pass) {
                 if (own == g) o.flags = COOP_ENEMY_LOADED | COOP_ENEMY_GUEST_RUNS;
                 else if (own > 0) o.flags = COOP_ENEMY_LOADED, relay_pos(&o, own, now);
             }
+            if (s->flags & COOP_ENEMY_STALRESET) o.flags |= COOP_ENEMY_STALRESET;  // (STALRESET reaches 3+ players too)
             o.flags |= enemy_elem(o.hash, g, now);
             q->e[q->count++] = o;
         }
@@ -4021,7 +4023,7 @@ static void send_local(uint32_t *seq) {
     memcpy(ep.e, local_enemies, sizeof ep.e);
     memcpy(ep.names, local_names, sizeof ep.names);
     if (host_mode && partner_pid > 0) build_enemies_for(partner_pid, &ep, now_ns);  // (58: the others' damage added...)
-    else for (int i = 0; i < ep.count; i++) ep.e[i].flags &= ~(COOP_ENEMY_OWNER_MASK | COOP_ENEMY_COPY);
+    else for (int i = 0; i < ep.count; i++) ep.e[i].flags &= ~((COOP_ENEMY_OWNER_MASK & ~COOP_ENEMY_BUSY) | COOP_ENEMY_COPY);
     CoopEventPacket vp = {0};
     bool send_events = false;
     if (self_link >= 0) {

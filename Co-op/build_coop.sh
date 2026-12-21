@@ -10,11 +10,11 @@
 # Python 3.12. Downloads only the Python package oead (from PyPI, with pip) the first time.
 set -euo pipefail
 PROTOCOL=128
-# The game code library id this co-op build must match: the one Savage Wind 0.7.1-beta.1 builds on the player's PC.
+# The game code library id this co-op build must match: the one Savage Wind 0.7.2-beta.1 builds on the player's PC.
 # If it differs, the files the id is made from changed (or the clone has CRLF line endings) and the launcher would
 # refuse to start, so the build stops.
-EXPECTED_GAMELIB_ID=82b4531e3d8307d8
-EXPECTED_GAMELIB_ID_COMPAT=4b84ee9f4e2915de
+EXPECTED_GAMELIB_ID=2d9ceb7fd82e381e
+EXPECTED_GAMELIB_ID_COMPAT=d1e240a454f570cd
 
 cd "$(dirname "$0")/.."
 root=$(pwd)

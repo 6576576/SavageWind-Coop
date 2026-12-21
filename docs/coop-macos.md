@@ -15,8 +15,8 @@ Windows, Linux and other Mac players running the same co-op protocol version.
 
 ## Quick start
 
-1. Set up normal **Savage Wind 0.7.1-beta.1** for macOS (the
-   [macOS disk image](https://github.com/Revivedx/SavageWindRecomp/releases/tag/v0.7.1-beta.1)): open it, choose your
+1. Set up normal **Savage Wind 0.7.2-beta.1** for macOS (the
+   [macOS disk image](https://github.com/Revivedx/SavageWindRecomp/releases/tag/v0.7.2-beta.1)): open it, choose your
    game files on its start screen, let it finish and check that the game plays.
 2. Download `SavageWind-Coop-macos-arm64.zip` from the
    [co-op releases](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest), unzip it and move

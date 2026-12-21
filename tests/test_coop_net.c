@@ -884,9 +884,18 @@ static int events_main(void) {
     ep.seq=11; ep.e[0].flags = COOP_ENEMY_LOADED | (1u << 31);
     sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(100);
     assert(coop_net_remote_enemy_flags(12345,&elem_flags,&elem_age) && elem_flags==COOP_ENEMY_LOADED);  // (no kind without its flag)
+    // (ENEMYEVENT) a guest's "busy" bit reaches the host, the other host-only bits do not, and it is not relayed
+    ep.seq=12; ep.e[0].flags=COOP_ENEMY_LOADED | COOP_ENEMY_BUSY | COOP_ENEMY_COPY | (2u << COOP_ENEMY_OWNER_SHIFT);
+    sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(100);
+    assert(coop_net_remote_enemy_flags(12345,&elem_flags,&elem_age) && elem_flags==(COOP_ENEMY_LOADED|COOP_ENEMY_BUSY));
+    { pthread_mutex_lock(&lock);
+      CoopEnemyPacket busy_relay={0};
+      build_enemies_for(2,&busy_relay,plat_now_ns());
+      for (int i=0;i<busy_relay.count;i++) assert(!(busy_relay.e[i].flags & COOP_ENEMY_BUSY));
+      pthread_mutex_unlock(&lock); }
     // (protocol 55) enemy look-at flags kept, unknown bits dropped
     { ep.seq=6; ep.count=1;
-      ep.e[0]=(CoopEnemyDamage){12346,0,COOP_ENEMY_LOADED|COOP_ENEMY_POS|COOP_ENEMY_LOOK|COOP_ENEMY_LOOK_PARTNER|COOP_ENEMY_MTXPOS|256u};
+      ep.e[0]=(CoopEnemyDamage){12346,0,COOP_ENEMY_LOADED|COOP_ENEMY_POS|COOP_ENEMY_LOOK|COOP_ENEMY_LOOK_PARTNER|COOP_ENEMY_MTXPOS|512u};
       ep.names[0]=(CoopSpawnName){0x80000007u,"Animal_Boar_A"}; ep.names[1]=(CoopSpawnName){0x80000008u,"Bird_x"};
       sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
       uint32_t fl=0; double fage=99;
@@ -898,7 +907,11 @@ static int events_main(void) {
       // (NOTICE) the guest's "its copy noticed my Link" flag is kept
       ep.seq=7; ep.e[0].flags=COOP_ENEMY_LOADED|COOP_ENEMY_NOTICED;
       sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
-      assert(coop_net_remote_enemy_flags(12346,&fl,&fage) && fl==(COOP_ENEMY_LOADED|COOP_ENEMY_NOTICED)); }
+      assert(coop_net_remote_enemy_flags(12346,&fl,&fage) && fl==(COOP_ENEMY_LOADED|COOP_ENEMY_NOTICED));
+      // (STALRESET) the guest's "its Stal body was reset by the game" flag is kept
+      ep.seq=8; ep.e[0].flags=COOP_ENEMY_LOADED|COOP_ENEMY_STALRESET;
+      sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
+      assert(coop_net_remote_enemy_flags(12346,&fl,&fage) && fl==(COOP_ENEMY_LOADED|COOP_ENEMY_STALRESET)); }
     // A restarted peer: its event ids start at 1 again.
     p.session=302; p.seq=1; deliver(sender,&target,&p,0);
     in.session=302; in.count=1; in.ack=0; in.e[0]=(CoopEvent){.id=1,.type=240,.len=0};
@@ -1239,6 +1252,10 @@ static int multi_main(void) {
     struct sockaddr_in target;
     _putenv("SAVAGEWIND_COOP_PEER="); _putenv("SAVAGEWIND_COOP_PORT=0"); _putenv("SAVAGEWIND_COOP_CODE=");
     _putenv("SAVAGEWIND_COOP_MULTIWORLD=0");  // (58: this test is the phase-1 behaviour, the off switch)
+    // (2026-12-21, CI on tag v0.6.9.6) The host relays a far guest's state at most every 95 ms (relay_due): below, B's
+    // seq=1 marks the relay time, then B moves to area 7 and sends seq=2 at once; on a fast runner seq=2 comes within
+    // 95 ms and is skipped, so A never sees it (the fake guest sends no more). Rate is tested in multi-target.
+    _putenv("SAVAGEWIND_COOP_RELAYRATE=0");
     coop_net_init(); assert(coop_net_on());
     int len=sizeof target; getsockname(sock,(struct sockaddr *)&target,&len);
     target.sin_addr.s_addr=htonl(INADDR_LOOPBACK);

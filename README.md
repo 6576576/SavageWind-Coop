@@ -60,7 +60,7 @@
 ## Quick start
 
 **You need:** a Windows PC with [Savage Wind](https://github.com/Revivedx/SavageWindRecomp)
-**0.7.1-beta.1** that already starts and plays normally.
+**0.7.2-beta.1** that already starts and plays normally.
 
 1. Download **`SavageWind-Coop.zip`** from the [latest release](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest).
    Everyone playing together needs the same version.
@@ -197,9 +197,10 @@ Code contributed through pull requests (thank you!):
   experimental One World, shared cut trees (PRs #66-#68, #106).
 - [@h4ji](https://github.com/h4ji): Simplified and Traditional Chinese menus (PR #127).
 - [@kdsirius](https://github.com/kdsirius): Guardian ownership and lasers, downed and revive fixes, shared rewards
-  given once (PRs #133, #134, #137, #138, #144).
+  given once, enemy/animal AI in local events and pauses, breakables and shrine boulders (PRs #133, #134, #137, #138,
+  #144, #152, #154).
 - [@6576576](https://github.com/6576576): the crash with three or more players, joining a partner in a Divine Beast, Yiga,
-  save and shrine fixes (PRs #139-#142).
+  save and shrine fixes, Game Over reload guard, duplicate Korok seed fix (PRs #139-#142, #155, #156).
 
 Built on [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) by Revivedx and contributors. MIT license (see
 [LICENSE](LICENSE)). *The Legend of Zelda: Breath of the Wild* is © Nintendo. This project is not affiliated with or

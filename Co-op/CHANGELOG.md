@@ -1,5 +1,37 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.0 (2026-12-21)
+
+For Savage Wind 0.7.2-beta.1. Everyone in the room needs co-op 0.7.0 and Savage Wind 0.7.2-beta.1: update normal
+Savage Wind first and start it once; the co-op files are rebuilt once at the next start. Older co-op versions do
+not start on Savage Wind 0.7.2, and 0.7.0 does not start on Savage Wind 0.7.1 (the game code library changed);
+the co-op protocol stays 128.
+
+#### New
+- **Savage Wind 0.7.2-beta.1 support**, with its new settings and fixes: settings search, Save History, code mods
+  and patches, Mirrored world, Finer ambient occlusion, Tilink Beats, inventory durability and Equip Set, and more.
+  The co-op menus follow 0.7.2's new page list (Co-op settings is 18: Save History is 16, Search 17).
+- **Enemies and animals in cutscenes and pause menus (PR #152 by kdsirius, with follow-ups)**: a local cutscene or
+  true pause releases the AI of enemies and animals that side does not run, and the host runs a guest's enemies while
+  the guest is in a menu and gives them back afterwards. A guest pausing no longer loses its enemies for 120 s
+  (HANDFAIL).
+- **Shrine boulders, hazards and breakables (PR #154 by kdsirius, with a follow-up)**: breakables are removed the
+  game's own way and wait out map LOD swaps (no collisionless ghost meshes); rolling-boulder shrines stay in step
+  between the players, and creeping barrels stay claimable from afar.
+- **Game Over and save-load guard (PR #155 by 6576576)**: RELOADGUARD also covers Game Over Continue and
+  save-manager loads, without arming falsely in revive-window mode.
+- **Duplicate Korok seed fix (PR #156 by 6576576)**: a Korok already collected before a partner finds it no longer
+  plays the find again or gives a second seed; newly found partner Koroks still appear.
+- **Stal body reset flag** is now kept and passed to other players.
+
+#### Fixed
+- **Split screen + Fill wide screens (issue #157)**: the stamina wheel and names of items on the ground no longer
+  flicker; fixed by the Savage Wind 0.7.2 base.
+
+#### Notes
+- PR #153 (boss/enemy combat stall recovery) is not included; it needs a rework and live testing.
+- Not verified here: real online sessions, and the duplicate Korok fix on a save with uncollected Koroks.
+
 ## 0.6.9.6 (2026-12-21)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 to 0.6.9.5. The co-op files are

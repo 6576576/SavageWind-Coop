@@ -369,6 +369,7 @@ static void korok_found(const char *f, uint32_t h, const float p[3]) { (void)f, 
 static bool korok_share_hold(Cpu *c, const void *w) { (void)c, (void)w; return false; }
 static bool korok_hold_item(const void *it) { (void)it; return false; }
 static void korok_cancel(uint32_t h) { (void)h; }
+static void korok_note_shared(uint32_t h) { (void)h; }
 static void korok_ev(const uint8_t *d, int l, int o) { (void)d, (void)l, (void)o; }
 static void switch_ev(const uint8_t *d, int l) { (void)d, (void)l; }
 static void switch_hit_ev(const uint8_t *d, int l) { (void)d, (void)l; }

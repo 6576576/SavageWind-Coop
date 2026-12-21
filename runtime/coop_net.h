@@ -536,6 +536,10 @@ uint32_t coop_net_remote_enemy_elem(uint32_t hash);
 #define COOP_ENEMY_OWNER_SHIFT 8
 #define COOP_ENEMY_OWNER_MASK (7u << COOP_ENEMY_OWNER_SHIFT)
 #define COOP_ENEMY_COPY 0x800u
+// (ENEMYEVENT) guest -> host only: the sender is in an event or a true pause, so it runs none of its enemies now (it
+// sends no positions). The host takes them back without HANDFAIL's block and hands it none until this clears. It uses
+// the host-only bit 8, which a guest's entry never had: older hosts ignore it.
+#define COOP_ENEMY_BUSY 0x100u
 // (58) One player's own data (the merged calls above: damage summed over every player, position / flags from the
 // player that runs it). pid: a guest: 0 = the host; the host: a guest's id.
 bool coop_net_enemy_pos_of(int pid, uint32_t hash, float pos[3], float rot[4], double *age_s);

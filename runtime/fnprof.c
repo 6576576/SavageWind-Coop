@@ -6,10 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "codemods.h"
 #include "hle.h"
 #include "platform.h"
 
 volatile int g_fnprof;
+uint8_t g_fnhook[FNHOOK_SIZE];
 
 #define NSLOT (1 << 18)
 static struct { _Atomic uint64_t addr; _Atomic uint64_t count; } slots[NSLOT];
@@ -94,7 +96,7 @@ static void args_check(uint64_t a, uint64_t lr) {
 static volatile uint64_t filt_lo, filt_hi;
 static volatile int filt_on;
 
-void fnprof_hit(uint64_t a, uint64_t lr, uint64_t x0) {
+static void profile_hit(uint64_t a, uint64_t lr, uint64_t x0) {
     if (filt_on) {
         if (args_n) args_check(a, lr);  // (not filtered: handlers often run on other objects than the actor)
         Cpu *c = kernel_current_cpu();
@@ -113,9 +115,19 @@ void fnprof_hit(uint64_t a, uint64_t lr, uint64_t x0) {
     }
 }
 
+int fnprof_hit(Cpu *c, uint64_t a) {
+    if (g_fnprof & FNPROF_PROFILE) profile_hit(a, c->x[30], c->x[0]);
+    return g_fnprof & FNPROF_HOOKS ? codemods_enter(c, a) : 0;
+}
+
 static int cmp(const void *x, const void *y) {
     uint64_t a = ((const uint64_t *)x)[1], b = ((const uint64_t *)y)[1];
     return a < b ? 1 : a > b ? -1 : 0;
+}
+
+static void profile_on(void) {
+    memset(g_fnhook, 1, sizeof g_fnhook);
+    g_fnprof |= FNPROF_PROFILE;
 }
 
 void fnprof_frame(uint64_t frame) {
@@ -126,9 +138,9 @@ void fnprof_frame(uint64_t frame) {
         if (e && sscanf(e, "%ld:%ld", &from, &to) != 2) from = -1;
     }
     if (from < 0) return;
-    if ((long)frame == from) { g_fnprof = 1; LOG("[fnprof] on at frame %llu\n", (unsigned long long)frame); }
+    if ((long)frame == from) { profile_on(); LOG("[fnprof] on at frame %llu\n", (unsigned long long)frame); }
     if ((long)frame != to) return;
-    g_fnprof = 0;
+    g_fnprof &= ~FNPROF_PROFILE;  // (g_fnhook stays all set: slower with code mods on, still right)
     uint64_t (*rows)[2] = malloc(sizeof(uint64_t[2]) * NSLOT);
     int n = 0;
     for (int i = 0; i < NSLOT; i++)
@@ -160,7 +172,8 @@ void fnprof_filter_start(uint64_t lo, uint64_t hi) {
     g_fnprof = 0;
     for (int i = 0; i < NSLOT; i++) { atomic_store(&slots[i].addr, 0); atomic_store(&slots[i].count, 0); }
     filt_lo = lo, filt_hi = hi, filt_on = lo != 0;
-    g_fnprof = 1;
+    memset(g_fnhook, 1, sizeof g_fnhook);
+    g_fnprof = FNPROF_PROFILE;
     LOG("[fnprof] filtered window on: x0/x1 in %llx..%llx\n", (unsigned long long)lo, (unsigned long long)hi);
 }
 
@@ -173,5 +186,5 @@ void fnprof_filter_stop(const char *out) {
 // SAVAGEWIND_FNPROF=0:<to>: profile from process start (threads the game starts before the first frame)
 __attribute__((constructor)) static void fnprof_early(void) {
     const char *e = getenv("SAVAGEWIND_FNPROF");
-    if (e && e[0] == '0' && e[1] == ':') g_fnprof = 1;
+    if (e && e[0] == '0' && e[1] == ':') profile_on();
 }

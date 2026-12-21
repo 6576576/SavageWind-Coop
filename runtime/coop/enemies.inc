@@ -158,6 +158,7 @@ static struct Enemy {
     uint64_t stalwait_said_ns;  // (STALWAIT) last log line
     bool mine;                // this side runs its AI now (the other side's copy follows ours)
     bool guest_runs;          // host's decision: the guest's player is nearer, the guest runs it
+    bool busy_take;           // (ENEMYEVENT) host took this back from a busy guest: may go back without a host body
     uint64_t owner_ns;        // host: when guest_runs last changed (hysteresis)
     int8_t owner_pid;         // (58, host) which guest runs it while guest_runs (the partner with two players)
     int8_t cand_pid;          // (58, host) the guest the distance rule weighs against us (nearest world guest)
@@ -894,7 +895,7 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     e->down_plus_ns = 0, e->down_end_ns = 0, e->peer_dead_ns = 0, e->react_ns = 0;  // (#95: per actor)
     // (2026-12-10, playtest log: a lookout killed 0.5 s after a mid-fight take-over still had its wake check pending; the
     // game loaded the dead one again, dormant, and the replayed hit set it up: it died a second time in both games)
-    e->wake_ns = 0, e->wake_tries = 0, e->wake_battle = false, e->stuck_as[0] = 0;
+    e->wake_ns = 0, e->wake_tries = 0, e->wake_battle = false, e->stuck_as[0] = 0, e->busy_take = false;
     if (life > e->raw) e->raw = life;
     e->following = false;
     e->seen_ns = e->born_ns = plat_now_ns();  // (born_ns: the AI warm-up in enemy_follow)
@@ -3608,30 +3609,54 @@ static bool guardlock_active(const struct Enemy *e) {
     return !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash) &&
            env_on("SAVAGEWIND_COOP_GUARDLOCK", &guardlock_c);
 }
+// (ENEMYEVENT) Local cutscene / event and true-pause handling for all synced enemies, bosses, and animals:
+// (1) while a local event runs, release ENEMY_SKIP_AI and skip enemy_follow() so scripted events (e.g. Demo013_0
+//     Cucco swarm, Water_Relic/RinelMt Lynel intro) never deadlock waiting on a frozen actor;
+// (2) while the owner is in an event or true pause (not Live World), yield host ownership to a free guest and
+//     withhold frozen COOP_ENEMY_POS poses (keeping COOP_ENEMY_LOADED and damage) so free peers never see statues.
+// (3) a guest that is busy says so (COOP_ENEMY_BUSY): the host takes its enemies back once its positions are stale, and
+//     hands it none meanwhile. No HANDFAIL: that is for a copy that cannot run the enemy, and it kept the enemy from a
+//     guest that had only opened a menu for 120 s.
+// SAVAGEWIND_COOP_ENEMYEVENT=0: off.
+static bool enemy_event_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_ENEMYEVENT", &c);
+}
 static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     int best = -1, cur = e->guest_runs ? e->owner_pid : e->cand_pid;
     float bd = 1e30f, cd = 1e30f;
+    bool cur_busy = false;
     for (int g = 1; g < 8; g++) {
         if (!(worlds & (1u << g))) continue;
         if (hand_failed(e, g, now) && !(e->guest_runs && g == e->owner_pid)) continue;
         uint32_t fl = 0;
         double fage = 99, rage = 99;
         if (!coop_net_enemy_flags_of(g, e->hash, &fl, &fage) || fage >= 3.0 || !(fl & COOP_ENEMY_LOADED)) continue;
+        if ((fl & COOP_ENEMY_BUSY) && enemy_event_on() && !(e->guest_runs && g == e->owner_pid)) continue;
         CoopState rs;
         coop_net_view(g);
         bool ok = coop_net_get_remote(&rs, &rage) && rage <= 1.0 && (rs.flags & COOP_FLAG_IN_WORLD);
         coop_net_view(-1);
         if (!ok) continue;
         float p[3], d = actor_dist(e->actor, rs.pos, p);
+        if (g == cur) {
+            float bp[3], br[4];
+            double bage = 99;
+            cd = d;
+            cur_busy = (fl & COOP_ENEMY_BUSY) && enemy_event_on() &&
+                       !(coop_net_enemy_pos_of(g, e->hash, bp, br, &bage) && bage < ENEMY_FOLLOW_MAX_AGE);
+        }
+        if (g == cur && cur_busy) continue;  // (chosen below only when no other guest can)
         if (d < bd) bd = d, best = g;
-        if (g == cur) cd = d;
     }
+    if (best < 0 && cur_busy) best = cur;
     if (best < 0) return -1;
     int want = cur;
     bool cur_ok = cur > 0 && cd < 1e29f;
     bool fighting = e->guest_runs && e->fight_ns && now - e->fight_ns < FIGHT_NS && cd < OWNER_FAR;
     bool locked = e->guest_runs && guardlock_active(e);
     if (!cur_ok) want = best;
+    else if (best != cur && cur_busy) want = best;  // (ENEMYEVENT: a free guest takes a busy one's enemy)
     else if (best != cur && !fighting && !locked && now - e->cand_ns > OWNER_HOLD_NS && bd + OWNER_MARGIN < cd) want = best;
     if (want != cur) {
         e->cand_ns = now;
@@ -3643,7 +3668,23 @@ static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     e->cand_pid = (int8_t)want;
     return want;
 }
-static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
+static bool enemy_should_send_pos(bool mine, bool local_busy) {
+    return mine && !(enemy_event_on() && local_busy);
+}
+static void enemy_event_release(Cpu *c, struct Enemy *e) {
+    if (!e || !e->actor || !in_guest(e->actor)) return;
+    bool was_following = e->following;
+    bool frozen = !stasisfoe_controls_actor(e->actor) && (LD8(e->actor + ENEMY_FLAGS) & ENEMY_SKIP_AI) != 0;
+    if (!was_following && !frozen) return;
+    enemy_ai(e, true);
+    e->following = false;
+    if (was_following) {
+        enemy_wake(c, e);
+        LOG("[coop] enemy %s %u: local event runs: own AI restored (ENEMYEVENT)\n", e->name, e->hash);
+    }
+}
+
+static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
     // (108, BUG #3) A paired Stal head is run by whoever runs its body while that body is loaded here. Before, a loose
     // skull used to be handed to the nearer player on its own and froze on the other side while its body tried to
     // CatchHead/Unite with it.
@@ -3704,9 +3745,29 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         got = coop_net_get_remote(&rs, &rage);
         coop_net_view(-1);
     }
+    bool yield_busy = host_busy && enemy_event_on();
+    bool guest_busy = enemy_event_on() && known && (flags & COOP_ENEMY_BUSY);
     if (enemy_load_hold(gid, now) || !handoff_on() || !got || rage > 1.0 ||
         !(rs.flags & COOP_FLAG_IN_WORLD) || !(heard_long && (flags & COOP_ENEMY_LOADED))) {
         e->guest_runs = false;  // (the guest is not there, or does not have it loaded; LOADHOLD: or not loaded yet)
+    } else if (guest_busy) {
+        // The guest is in a cutscene or true pause: no enemy goes to it, and ours to run again once its last position is
+        // stale (a tap on a menu changes nothing), also when our copy has no body yet: it was frozen since it loaded and
+        // only its own AI wakes it (test_enemy_pause.sh: else nobody ran it for the whole menu). Both busy: as it is.
+        float bp[3], br[4];
+        double bage = 99;
+        bool fresh = coop_net_remote_enemy_pos(e->hash, bp, br, &bage, NULL, 0) && bage < ENEMY_FOLLOW_MAX_AGE;
+        if (e->guest_runs && !host_busy && !fresh) {
+            e->guest_runs = false;
+            e->busy_take = true;
+            LOG("[coop] enemy %s %u: the guest is in an event or a menu: back to the host (ENEMYEVENT)\n", e->name, e->hash);
+        }
+    } else if (yield_busy) {
+        // Host is in a cutscene or true pause: yield control to a loaded in-world guest immediately
+        // (still subject to ENEMYRAG / DEADKEEP guards below) so the guest's enemy does not freeze.
+        bool body = enemy_body(e->actor) != 0;
+        if (!e->guest_runs && (body || e->animal) && !hand_failed(e, gid, now))
+            e->guest_runs = true, e->aggro_handoff = false;
     } else if (hand_failed(e, gid, now) && !e->guest_runs) {
         // (HANDFAIL: this guest's copy could not run it last time: the host keeps it)
     } else if (now >= e->no_handoff_until) {
@@ -3882,7 +3943,8 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
                                  e->base <= 1 && (int32_t)LD32(e->actor + ENEMY_LIFE) <= 1 && dg < 40.0f &&
                                  env_on("SAVAGEWIND_COOP_DORMANTHAND", &dhand_c);
             bool to_guest = !e->guest_runs && dg + OWNER_MARGIN < dh &&
-                            (body || chuchu_buried_guest || stal_buried_guest || dormant_guest);
+                            (body || chuchu_buried_guest || stal_buried_guest || dormant_guest ||
+                             (e->busy_take && e->actor && in_guest(e->actor) && dg < 40.0f));
             bool to_host = e->guest_runs && dh + OWNER_MARGIN < dg;
             if (to_guest) e->guest_runs = true, e->aggro_handoff = false;
             else if (to_host) e->guest_runs = false;
@@ -3908,7 +3970,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     // and no new try for 30 s.
     float gp[3], gr[4];
     double gage = 99;
-    if (was && e->guest_runs && now - e->owner_ns > 2000000000ull &&  // (was: owner_ns is this hand-over's time)
+    if (!yield_busy && !guest_busy && was && e->guest_runs && now - e->owner_ns > 2000000000ull &&  // (was: owner_ns is this hand-over's time)
         !(coop_net_remote_enemy_pos(e->hash, gp, gr, &gage, NULL, 0) && gage < ENEMY_FOLLOW_MAX_AGE)) {
         int failed = multi ? e->owner_pid : gid;
         e->guest_runs = false;
@@ -3925,7 +3987,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     // aggro hand-over -> back to the host (its AI was awake), no new hand-over for 30 s (old behaviour: the host's
     // enemy takes the guest's hits as received hits).
     char gas[32] = "";
-    if (was && e->guest_runs && e->aggro_handoff && now - e->owner_ns > 1500000000ull &&
+    if (!yield_busy && !guest_busy && was && e->guest_runs && e->aggro_handoff && now - e->owner_ns > 1500000000ull &&
         now - e->owner_ns < 3000000000ull && coop_net_remote_enemy_pos(e->hash, gp, gr, &gage, gas, sizeof gas) &&
         asleep_as(gas)) {
         e->guest_runs = false;
@@ -3975,5 +4037,6 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         else if (multi) LOG("[coop] enemy %s %u: the host runs it now\n", e->name, e->hash);
         else LOG("[coop] enemy %s %u: %s runs it now\n", e->name, e->hash, e->guest_runs ? "the guest" : "the host");
     }
+    if (e->guest_runs) e->busy_take = false;  // (the guest runs it again: no dormant exception needed)
     e->mine = !e->guest_runs;
 }

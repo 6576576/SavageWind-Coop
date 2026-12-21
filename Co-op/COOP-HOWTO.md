@@ -4,19 +4,20 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.9.6 in one line:** a character mod that changes only armor models (used as a look) no longer crashes the game
-when its armor is equipped. Same protocol as 0.6.9 (128): it plays with 0.6.9 to 0.6.9.5. (0.6.9.5: with three or more
-players, shared enemies far from the host and the partner arrow for every teammate.)
+**0.7.0 in one line:** for **Savage Wind 0.7.2-beta.1**, with its new settings and fixes, plus enemies and animals in
+cutscenes and pause menus, shrine boulders and breakables, Game Over reload and duplicate Korok seed fixes. Everyone
+in the room needs 0.7.0 and Savage Wind 0.7.2-beta.1. (0.6.9.6: armor-only character looks no longer crash.)
 
 ## Quick start
 
 **You need:** Windows, and a working Savage Wind set up with **your own** game files (the normal Savage Wind setup;
-the game must start and play normally first). **Co-op 0.6.x needs Savage Wind 0.7.1-beta.1** (0.5.8.2 and
-older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
-built from their own game files.
+the game must start and play normally first). **Co-op 0.7.x needs Savage Wind 0.7.2-beta.1** (0.6.x needs
+0.7.1-beta.1; 0.5.8.2 and older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op.
+The co-op files contain no game files: each player's co-op files are built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.9 to
-   0.6.9.6 use protocol 128 and do not play with 0.6.8 or older).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version: **0.7.0** needs Savage
+   Wind 0.7.2-beta.1; protocol 128 is shared with 0.6.9 to 0.6.9.6, which need Savage Wind 0.7.1 and do not play
+   with 0.6.8 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -264,7 +265,7 @@ When a player dies (Options > Co-op > "When a player dies", the host's choice co
   message when your partner is already within 10 m, is loading or in another area, when you are in a cutscene, downed or
   on a horse, and for 10 seconds after each use. Teleporting next to a partner counts as being close for shared items
   and progress.
-Every player in a room needs the same co-op protocol (0.6.9 to 0.6.9.6: **128**; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
+Every player in a room needs the same co-op protocol (0.6.9 to 0.7.0: **128**; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
 
 ## Problems
 
