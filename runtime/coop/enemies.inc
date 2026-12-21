@@ -3643,7 +3643,33 @@ static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     e->cand_pid = (int8_t)want;
     return want;
 }
-static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
+// (ENEMYEVENT) Local cutscene / event and true-pause handling for all synced enemies, bosses, and animals:
+// (1) while a local event runs, release ENEMY_SKIP_AI and skip enemy_follow() so scripted events (e.g. Demo013_0
+//     Cucco swarm, Water_Relic/RinelMt Lynel intro) never deadlock waiting on a frozen actor;
+// (2) while the owner is in an event or true pause (not Live World), yield host ownership to a free guest and
+//     withhold frozen COOP_ENEMY_POS poses (keeping COOP_ENEMY_LOADED and damage) so free peers never see statues.
+// SAVAGEWIND_COOP_ENEMYEVENT=0: off.
+static bool enemy_event_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_ENEMYEVENT", &c);
+}
+static bool enemy_should_send_pos(bool mine, bool local_busy) {
+    return mine && !(enemy_event_on() && local_busy);
+}
+static void enemy_event_release(Cpu *c, struct Enemy *e) {
+    if (!e || !e->actor || !in_guest(e->actor)) return;
+    bool was_following = e->following;
+    bool frozen = !stasisfoe_controls_actor(e->actor) && (LD8(e->actor + ENEMY_FLAGS) & ENEMY_SKIP_AI) != 0;
+    if (!was_following && !frozen) return;
+    enemy_ai(e, true);
+    e->following = false;
+    if (was_following) {
+        enemy_wake(c, e);
+        LOG("[coop] enemy %s %u: local event runs: own AI restored (ENEMYEVENT)\n", e->name, e->hash);
+    }
+}
+
+static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
     // (108, BUG #3) A paired Stal head is run by whoever runs its body while that body is loaded here. Before, a loose
     // skull used to be handed to the nearer player on its own and froze on the other side while its body tried to
     // CatchHead/Unite with it.
@@ -3704,9 +3730,16 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         got = coop_net_get_remote(&rs, &rage);
         coop_net_view(-1);
     }
+    bool yield_busy = host_busy && enemy_event_on();
     if (enemy_load_hold(gid, now) || !handoff_on() || !got || rage > 1.0 ||
         !(rs.flags & COOP_FLAG_IN_WORLD) || !(heard_long && (flags & COOP_ENEMY_LOADED))) {
         e->guest_runs = false;  // (the guest is not there, or does not have it loaded; LOADHOLD: or not loaded yet)
+    } else if (yield_busy) {
+        // Host is in a cutscene or true pause: yield control to a loaded in-world guest immediately
+        // (still subject to ENEMYRAG / DEADKEEP guards below) so the guest's enemy does not freeze.
+        bool body = enemy_body(e->actor) != 0;
+        if (!e->guest_runs && (body || e->animal) && !hand_failed(e, gid, now))
+            e->guest_runs = true, e->aggro_handoff = false;
     } else if (hand_failed(e, gid, now) && !e->guest_runs) {
         // (HANDFAIL: this guest's copy could not run it last time: the host keeps it)
     } else if (now >= e->no_handoff_until) {
@@ -3908,7 +3941,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     // and no new try for 30 s.
     float gp[3], gr[4];
     double gage = 99;
-    if (was && e->guest_runs && now - e->owner_ns > 2000000000ull &&  // (was: owner_ns is this hand-over's time)
+    if (!yield_busy && was && e->guest_runs && now - e->owner_ns > 2000000000ull &&  // (was: owner_ns is this hand-over's time)
         !(coop_net_remote_enemy_pos(e->hash, gp, gr, &gage, NULL, 0) && gage < ENEMY_FOLLOW_MAX_AGE)) {
         int failed = multi ? e->owner_pid : gid;
         e->guest_runs = false;
@@ -3925,7 +3958,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     // aggro hand-over -> back to the host (its AI was awake), no new hand-over for 30 s (old behaviour: the host's
     // enemy takes the guest's hits as received hits).
     char gas[32] = "";
-    if (was && e->guest_runs && e->aggro_handoff && now - e->owner_ns > 1500000000ull &&
+    if (!yield_busy && was && e->guest_runs && e->aggro_handoff && now - e->owner_ns > 1500000000ull &&
         now - e->owner_ns < 3000000000ull && coop_net_remote_enemy_pos(e->hash, gp, gr, &gage, gas, sizeof gas) &&
         asleep_as(gas)) {
         e->guest_runs = false;

@@ -94,6 +94,12 @@ static void enemy_death_share(Cpu *c, struct Enemy *e) {
     sent[sent_next] = e->hash, sent_next = (sent_next + 1) % 64;
     LOG("[coop] enemy %s %u died here: its flag %s goes to the partners (any distance)\n", e->name, e->hash, w.flag);
 }
+static bool enemy_local_in_event(void) {
+    return enemy_event_on() && (evcalm_held() || framepace_in_event());
+}
+static bool enemy_local_busy(void) {
+    return enemy_local_in_event() || (enemy_event_on() && local_paused() && !lw.live);
+}
 static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
     *o = (CoopEnemyDamage){.hash = e->hash, .damage = e->own};
     if (e->spawned && e->native) o->flags = COOP_ENEMY_SPAWNED;  // (also once gone: the peer removes its copy)
@@ -113,7 +119,7 @@ static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
         o->flags |= COOP_ENEMY_GUEST_RUNS;
         if (native_pid <= 0 && e->owner_pid > 0) o->flags |= (uint32_t)(e->owner_pid & 7) << COOP_ENEMY_OWNER_SHIFT;
     }
-    if (e->mine) {
+    if (enemy_should_send_pos(e->mine, enemy_local_busy())) {
         uint64_t body = enemy_body(e->actor);
         if (body) {
             o->flags |= COOP_ENEMY_POS | enemy_look_flags(e->actor);
@@ -851,6 +857,8 @@ static void enemies_frame(Cpu *c) {
     unsigned elem_dev = elem ? elemfoe_dev.kind : 0;
     uint32_t elem_hash = elemfoe_dev.hash;
     if (elem_dev) elemfoe_dev.kind = 0;
+    bool local_ev = enemy_local_in_event();
+    bool local_busy = enemy_local_busy();
     for (int i = 0; i < enemy_count; i++) {
         struct Enemy *e = &enemies[i];
         if (e->actor && !enemy_alive(e)) {
@@ -1216,7 +1224,7 @@ static void enemies_frame(Cpu *c) {
             // the guest this frame, the host writes the life instead of injecting a hit (the guest's game plays the
             // reaction, enemy_kick), so the hit is not shown twice.
             if (e->spawned) e->mine = e->native;  // (the native side always runs a run-time enemy)
-            else enemy_owner(c, e, now);
+            else enemy_owner(c, e, now, local_busy);
             int64_t target = (int64_t)e->base - (e->own - e->own_base) - (remote - (remote >= e->remote_base ? e->remote_base : remote));
             if (target < 0) target = 0;
             // (PEERKILL, gate.inc world_event) the partner's game said it died there right after their hit: dead here too
@@ -1385,7 +1393,7 @@ static void enemies_frame(Cpu *c) {
                             stal_linked_head(c, e->actor) ? "on" : "off");
                         e->apart_ns = 0, e->apart_pending = false, e->apart_took = false;
                     }
-                } else if (life > 0 && e->following && afresh && !strncmp(aas, "BlownOff", 8) && enemy_body(e->actor) &&
+                } else if (!local_ev && life > 0 && e->following && afresh && !strncmp(aas, "BlownOff", 8) && enemy_body(e->actor) &&
                            !(e->apart_skip_ns && now - e->apart_skip_ns < 10000000000ull)) {
                     // (the skull on ours here: linked; or taken off by hand this frame or the last one (stal_skull,
                     // STALSKULL); or knocked off here by our own player's hit a moment before (probe_stalapart
@@ -1456,7 +1464,7 @@ static void enemies_frame(Cpu *c) {
                 e->apart_ns = 0, e->apart_pending = false, e->apart_took = false, e->down_copy = false;
                 LOG("[coop] enemy %s %u: knock-down here ends: we run it now\n", e->name, e->hash);
             }
-            if (downer && !e->mine && !settling && e->actor && env_on("SAVAGEWIND_COOP_DOWNCOPY", &downcopy_c)) {
+            if (downer && !local_ev && !e->mine && !settling && e->actor && env_on("SAVAGEWIND_COOP_DOWNCOPY", &downcopy_c)) {
                 float dp[3], drot[4];
                 double dage = 99;
                 char das[32] = "", dlas[64] = "";
@@ -1718,7 +1726,7 @@ static void enemies_frame(Cpu *c) {
                     // (STALKNOCK) not on a Stal body: the game's flinch reaction there (SmallDamage) took the place of
                     // the knock-apart hit injected just above in the same frame; the sparks and sound still play
                     // (GETUPFIX) nor on a copy whose own knock-down was just injected (the flinch replaced it)
-                    if (life > 0 && in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER)) &&
+                    if (!local_ev && life > 0 && in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER)) &&
                         !(stal_body_name(e->name) && stalknock_on()) && !(e->down_copy && e->apart_ns && getupfix_on()))
                         enemy_flinch(c, e->actor, hdmg > 0 ? hdmg : 1);
                     e->hitfx_ns = now;
@@ -1746,7 +1754,9 @@ static void enemies_frame(Cpu *c) {
                 }
             }
             bool carried_here = !e->mine && e->held_ns && now - e->held_ns < 1500000000ull;
-            if (carried_here) {
+            if (local_ev) {
+                enemy_event_release(c, e);
+            } else if (carried_here) {
                 if (e->following) {
                     enemy_ai(e, true);
                     e->following = false;
@@ -1823,9 +1833,9 @@ static void enemies_frame(Cpu *c) {
             } else if (e->wake_ns && e->last > 0) {
                 enemy_wake_check(c, e, now);
             }
-            if (e->mine && !e->following) enemy_stuck_check(c, e, now);
+            if (!local_ev && e->mine && !e->following) enemy_stuck_check(c, e, now);
             else e->stuck_as[0] = 0;
-            if (e->mine && !e->following && e->last > 0 && !e->animal) enemy_target_frame(c, e, now);  // (the partner as a target)
+            if (!local_ev && e->mine && !e->following && e->last > 0 && !e->animal) enemy_target_frame(c, e, now);  // (the partner as a target)
             else e->tgt_partner = false;
             if (e->last > 0 && !e->animal) enemy_look_diag(c, e, now);
         }
