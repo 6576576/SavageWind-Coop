@@ -1,5 +1,23 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.9.6 (2026-12-21)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 to 0.6.9.5. The co-op files are
+rebuilt once at the next start. Follow-up to #146 (mods that change armor outfits as a look).
+
+#### Fixed
+- **A character mod that changes only armor models, used as a look**: its armor models did not get their loader room
+  grown (the mod has no Pack folder), so equipping that armor crashed the game (`c0000005`). They are grown now.
+
+#### Changed
+- **Armor-only looks on the partner's screen**: the other player's game now uses the look's armor models for a partner
+  whose look changes only armor models, instead of the plain Link armor. Not yet seen rendering in a real session:
+  the game refused to create that armor piece in the minimal test overlay.
+
+#### Checked
+- With Zelda's Ballad as a look, a player who picks Link keeps the game's vanilla armor (two games on one PC). Not
+  reproduced: a Link player seeing the mod's armor on their own character (report #146); see the issue for what to send.
+
 ## 0.6.9.5 (2026-12-20)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 to 0.6.9.4. Both fixes are for rooms

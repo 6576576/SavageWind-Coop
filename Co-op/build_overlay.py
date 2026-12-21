@@ -62,7 +62,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-16-boomlook'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-21-lookrstb'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -3603,9 +3603,10 @@ def patch_look_rstb(out):
         if not os.path.isdir(dd):
             continue
         packs = os.path.join(dd, 'Pack') if sub != 'Pack' else dd
-        if not os.path.isdir(packs):
-            continue
-        for f in sorted(os.listdir(packs)):
+        # (2026-12-21, #146) a look whose mod ships no Pack folder (an armor-outfit mod with only loose armor
+        # models) must still reach the loose-model walk below: this used to `continue` past it, so its models kept
+        # the game's RSTB size and equipping them crashed (c0000005 write at 0x8 in the resource lookup).
+        for f in (sorted(os.listdir(packs)) if os.path.isdir(packs) else ()):
             if not f.endswith('.pack'):
                 continue
             try:

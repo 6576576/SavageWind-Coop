@@ -3420,9 +3420,13 @@ static void armor_puppet(const char *armor, char out[48]) {
     out[0] = 0;
     if (strncmp(armor, "Armor_", 6)) return;
     char p[48];
-    if (avatar.look > 0) {  // (104; 109) that look's copy when it changes this armor (Dm_CoopM_ / Dm_CoopM<n>_)
-        if (avatar.look == 1) snprintf(p, sizeof p, "Dm_CoopM_%.31s", armor);
-        else snprintf(p, sizeof p, "Dm_CoopM%c_%.31s", 'A' + avatar.look - 2, armor);
+    // (2026-12-21, #146) a look that changes only armor models has no _M figure, so avatar.look stays 0 (Link's
+    // figure); the armor puppets still follow the partner's look from the network (their packs exist for the
+    // armors that look changes; pack_exists falls back to Dm_CoopA_ for the rest).
+    int look = avatar.look > 0 ? avatar.look : partner_look();
+    if (look > 0) {  // (104; 109) that look's copy when it changes this armor (Dm_CoopM_ / Dm_CoopM<n>_)
+        if (look == 1) snprintf(p, sizeof p, "Dm_CoopM_%.31s", armor);
+        else snprintf(p, sizeof p, "Dm_CoopM%c_%.31s", 'A' + look - 2, armor);
         if (pack_exists(p)) { memcpy(out, p, 48); return; }
     }
     snprintf(p, sizeof p, "Dm_CoopA_%.31s", armor);
