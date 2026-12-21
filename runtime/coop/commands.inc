@@ -1566,6 +1566,7 @@ RT_ON_RESET(coop_reset) {
     memset(yigarep, 0, sizeof yigarep);
     yigarep_w = 0, yigarep_npc = 0, yigarep_inject = 0, yigarep_kill = 0;
     yigarep_give();
+    memset(kor_shared, 0, sizeof kor_shared), kor_shared_w = 0;
     arrow_fly_reset();
     sharedinv_reset();
     rest_reset();

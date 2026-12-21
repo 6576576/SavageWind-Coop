@@ -442,13 +442,50 @@ static bool korok_direct_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_KOROKDIRECT", &on);
 }
+// (#31) Track Korok hashes whose flag transitioned 0 -> 1 from a partner's EV_WORLD share during this session.
+// EV_WORLD often arrives before COOP_EV_KOROK: those Koroks MUST still appear for the partner. By contrast, a
+// Korok whose flag was ALREADY 1 before any partner share (e.g. host crashed before saving and re-collected a Korok
+// the guest already saved) must not re-run the found sequence and award a duplicate seed.
+static uint32_t kor_shared[64];
+static int kor_shared_w;
+static void korok_note_shared(uint32_t hash) {
+    if (!hash) return;
+    for (int i = 0; i < 64; i++) if (kor_shared[i] == hash) return;
+    kor_shared[kor_shared_w++ % 64] = hash;
+}
+static bool korok_was_shared(uint32_t hash) {
+    for (int i = 0; i < 64; i++) if (kor_shared[i] == hash) return true;
+    return false;
+}
+static bool korok_flag_set(uint32_t hash) {
+    char flag[64];
+    snprintf(flag, sizeof flag, "MainField_Npc_HiddenKorokGround_%u", hash);
+    if (gdt_get_bool(flag) == 1) return true;
+    snprintf(flag, sizeof flag, "MainField_Npc_HiddenKorokFly_%u", hash);
+    return gdt_get_bool(flag) == 1;
+}
+static bool korok_owned_before(uint32_t hash) {
+    return hash && korok_flag_set(hash) && !korok_was_shared(hash);
+}
 // 2: it is out (found, or its scene is pending), 1: something was turned on (look again), 0: not here (yet), -1: left alone
 static int korok_direct(Cpu *c, uint32_t hash) {
     uint64_t a = korok_actor_here(c, hash), r = a ? wp_find_ai(a, KOR_ROOT_VT) : 0;
     if (!r) return 0;
     if (LD8(r + 0x80) || LD8(r + 0x82)) return 2;
     if (in_guest(LD64(r + 0x70)) && LD8(LD64(r + 0x70))) return -1;  // (IsInvisibleKorok, hide-and-seek: KOROKSTAND's)
+    if (korok_owned_before(hash)) {
+        ST8(r + 0x80, 1);
+        ST8(r + 0x82, 0);
+        return 2;
+    }
     if (LD8(a + 0x64) == 1) {  // started, not found: it waits to be examined
+        if (korok_was_shared(hash)) {
+            // Seed was already awarded by the partner's EV_WORLD share: show as found without re-triggering Demo017_0.
+            ST8(r + 0x80, 1);
+            kor_call(c, KOR_CHECK_SET, r, 0, 0, 0);
+            wp_ai_change_child(c, r, KOR_CHILD_FOUND);
+            return 2;
+        }
         ST8(r + 0x82, 1);
         return 1;
     }
@@ -466,6 +503,10 @@ static void korok_ev(const uint8_t *data, int len, int origin) {
     memcpy(&k, data, sizeof k);
     if (!coop_korok_ok(&k)) { LOG("[coop] korok: bad event dropped\n"); return; }
     korok_mark_sent(k.hashid);  // (ours appearing from it is no news for them)
+    if (korok_owned_before(k.hashid)) {
+        LOG("[coop] korok: Korok %u already collected before this session: skipped (no duplicate seed)\n", k.hashid);
+        return;
+    }
     int slot = 0;
     for (int i = 0; i < 8; i++) {
         if (kor_in[i].used && kor_in[i].k.hashid == k.hashid) return;  // (already on it)
