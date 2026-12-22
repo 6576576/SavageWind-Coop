@@ -618,7 +618,7 @@ static struct {
     uint32_t ip;
     uint16_t port;
     bool used, chunk_on, peer_chunked, logged;
-    uint64_t first_big_tx_ns, last_big_rx_ns, last_use_ns;
+    uint64_t first_big_tx_ns, last_big_tx_ns, last_big_rx_ns, big_stall_ns, last_use_ns;
 } mtu_peers[COOP_MTU_PEERS];
 static uint32_t mtu_msg_seq;
 static pthread_mutex_t mtu_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -655,9 +655,31 @@ static void mtu_note_rx(const struct sockaddr_in *from, int n, bool was_chunk) {
     if (was_chunk) {
         mtu_peers[k].peer_chunked = true;
         mtu_peers[k].chunk_on = true;
+        mtu_peers[k].big_stall_ns = 0;
     } else if (n > COOP_MTU_PAYLOAD) {
         mtu_peers[k].last_big_rx_ns = now;
-        if (!mtu_peers[k].peer_chunked) mtu_peers[k].chunk_on = false;
+        mtu_peers[k].big_stall_ns = 0;
+        if (!mtu_peers[k].peer_chunked) {
+            mtu_peers[k].chunk_on = false;
+            mtu_peers[k].logged = false;
+        }
+    }
+    pthread_mutex_unlock(&mtu_lock);
+}
+static void mtu_note_rebind(const struct sockaddr_in *old_a, const struct sockaddr_in *new_a) {
+    if (old_a->sin_addr.s_addr == new_a->sin_addr.s_addr && old_a->sin_port == new_a->sin_port) return;
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&mtu_lock);
+    bool chunk = false, pchunk = false;
+    for (int i = 0; i < COOP_MTU_PEERS; i++)
+        if (mtu_peers[i].used && mtu_peers[i].ip == old_a->sin_addr.s_addr && mtu_peers[i].port == old_a->sin_port) {
+            chunk = mtu_peers[i].chunk_on, pchunk = mtu_peers[i].peer_chunked;
+            break;
+        }
+    if (chunk) {
+        int k = mtu_slot_locked(new_a, now);
+        mtu_peers[k].chunk_on = true;
+        mtu_peers[k].peer_chunked = mtu_peers[k].peer_chunked || pchunk;
     }
     pthread_mutex_unlock(&mtu_lock);
 }
@@ -668,22 +690,39 @@ static bool mtu_want_chunk(const struct sockaddr_in *to, int len) {
     if (mode == 0) return false;
     if (mode == 1) return true;
     uint64_t now = plat_now_ns();
-    bool chunk = false, say = false;
+    bool chunk = false;
+    int say = 0;
     pthread_mutex_lock(&mtu_lock);
     int k = mtu_slot_locked(to, now);
     if (!mtu_peers[k].first_big_tx_ns) mtu_peers[k].first_big_tx_ns = now;
-    if (!mtu_peers[k].chunk_on && !mtu_peers[k].last_big_rx_ns &&
-        now - mtu_peers[k].first_big_tx_ns > 2500000000ull) {
-        mtu_peers[k].chunk_on = true;
-        if (!mtu_peers[k].logged) mtu_peers[k].logged = true, say = true;
+    if (!mtu_peers[k].chunk_on) {
+        if (!mtu_peers[k].last_big_rx_ns) {
+            if (now - mtu_peers[k].first_big_tx_ns > 2500000000ull) {
+                mtu_peers[k].chunk_on = true;
+                if (!mtu_peers[k].logged) mtu_peers[k].logged = true, say = 1;
+            }
+        } else if (now - mtu_peers[k].last_big_rx_ns > 2500000000ull) {
+            // Mid-session PMTU blackhole: full-size packets worked earlier, then stopped arriving while we
+            // keep sending big datagrams continuously (e.g., VPN/tunnel/NAT reroute). Switch to <=1200B chunks.
+            if (!mtu_peers[k].big_stall_ns || now - mtu_peers[k].last_big_tx_ns > 1000000000ull)
+                mtu_peers[k].big_stall_ns = now;
+            if (now - mtu_peers[k].big_stall_ns > 2500000000ull) {
+                mtu_peers[k].chunk_on = true;
+                if (!mtu_peers[k].logged) mtu_peers[k].logged = true, say = 2;
+            }
+        } else {
+            mtu_peers[k].big_stall_ns = 0;
+        }
     }
+    mtu_peers[k].last_big_tx_ns = now;
     chunk = mtu_peers[k].chunk_on;
     pthread_mutex_unlock(&mtu_lock);
     if (say) {
         char ip[INET_ADDRSTRLEN];
         ip_masked(&to->sin_addr, ip);
-        LOG("[coop] net: %s:%u received no full-size packets after 2.5 s (VPN/MTU drop?): switching to <=1200B chunks\n",
-            ip, (unsigned)ntohs(to->sin_port));
+        LOG("[coop] net: %s:%u %s (VPN/MTU drop?): switching to <=1200B chunks\n",
+            ip, (unsigned)ntohs(to->sin_port),
+            say == 2 ? "stopped receiving full-size packets for 2.5 s" : "received no full-size packets after 2.5 s");
     }
     return chunk;
 }
@@ -1106,8 +1145,9 @@ static void link_reset(int L) {  // (lock held) a new session of the link: its w
     ol_reset(L);
 }
 // host (lock held): does guest g share the world with us?
+static bool conn_recent(int g, uint64_t now);
 static bool link_world(int g) {
-    return g > 0 && g < COOP_MAX_PLAYERS && conn[g].used && conn[g].session && (g == partner_pid || multiworld_on());
+    return g > 0 && g < COOP_MAX_PLAYERS && conn_recent(g, plat_now_ns()) && (g == partner_pid || multiworld_on());
 }
 // (lock held) the links that hold world data now
 static bool link_on(int L) {
@@ -2933,8 +2973,8 @@ static bool same_addr(const struct sockaddr_in *a, const struct sockaddr_in *b) 
     return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
 }
 #define CONN_LIVE_NS 5000000000ull    // a guest heard of within this is connected (the partner: not replaced)
-#define CONN_FORGET_NS 30000000000ull // stop sends after 30 s; a silent non-partner's id can then be reused
-#define CHALLENGE_BUCKET_NS 2000000000ull
+#define CONN_FORGET_NS 30000000000ull // stop sends after 30 s; a silent slot can be reclaimed if the room fills
+#define CHALLENGE_BUCKET_NS 4000000000ull
 
 static bool conn_recent(int g, uint64_t now) {
     return g > 0 && conn[g].used && conn[g].session && now - conn[g].last_ns <= CONN_FORGET_NS;
@@ -3058,26 +3098,39 @@ static int world_link_from(const struct sockaddr_in *from, uint64_t session, uin
 // for 5 s (the old partner keeps its id: back, it is an extra guest).
 static int host_admit(const struct sockaddr_in *from, const CoopPacket *p, uint64_t now) {
     uint64_t session = p->session;
-    for (int g = 1; g < COOP_MAX_PLAYERS; g++)  // (an extra guest silent for long: its id is free again)
-        if (conn[g].used && g != partner_pid && now - conn[g].last_ns > CONN_FORGET_NS) {
-            LOG("[coop] player %d left (silent for 30 s)\n", g);
-            retire(conn[g].session);
-            conn[g].used = false;
-            view_reset(g);
-            link_reset(g), names_forget(g);  // (58)
-        }
     int pid = -1;
     for (int g = 1; g < COOP_MAX_PLAYERS && pid < 0; g++)
         if (conn[g].used && same_addr(&conn[g].addr, from)) pid = g;
     for (int g = 1; g < COOP_MAX_PLAYERS; g++) {
         if (!conn[g].used || conn[g].session != session || g == pid) continue;
         if (pid >= 0) return -1;  // never let two slots represent the same session
+        struct sockaddr_in old_addr = conn[g].addr;
         pid = g, conn[g].addr = *from, conn[g].last_ns = now;  // the guest's router changed its mapping
+        mtu_note_rebind(&old_addr, from);
         break;
     }
     if (pid < 0) {
         for (int g = 1; g < COOP_MAX_PLAYERS && pid < 0; g++)
             if (!conn[g].used) pid = g;
+        if (pid < 0) {
+            // Room full: reclaim the longest-silent expired slot (> CONN_FORGET_NS), preferring non-partner slots.
+            int evict = -1;
+            for (int pass = 0; pass < 2 && evict < 0; pass++)
+                for (int g = 1; g < COOP_MAX_PLAYERS; g++) {
+                    if (!conn[g].used || conn_recent(g, now)) continue;
+                    if (pass == 0 && g == partner_pid) continue;
+                    if (evict < 0 || conn[g].last_ns < conn[evict].last_ns) evict = g;
+                }
+            if (evict >= 0) {
+                LOG("[coop] player %d left (silent for 30 s)\n", evict);
+                retire(conn[evict].session);
+                conn[evict].used = false;
+                view_reset(evict);
+                link_reset(evict), names_forget(evict);  // (58)
+                if (evict == partner_pid) partner_pid = -1, have_peer = false, peer_session = 0;
+                pid = evict;
+            }
+        }
         if (pid < 0) {
             static uint64_t said_ns;
             if (!said_ns || now - said_ns > 10000000000ull)
@@ -3604,7 +3657,8 @@ int coop_net_lobby(CoopLobbyEntry *out, int max) {
     }
     for (int g = 0; running && g < COOP_MAX_PLAYERS && n < max; g++) {
         if (g == my_id) continue;
-        bool known = host_mode ? (g > 0 && conn[g].used) : (g == 0 ? have_peer : ((players_mask >> g) & 1) || views[g].at_ns);
+        bool known = host_mode ? (g > 0 && conn_recent(g, now))
+                               : (g == 0 ? have_peer : ((players_mask >> g) & 1) || (views[g].at_ns && age_of(views[g].at_ns) <= 30.0));
         if (!known) continue;
         CoopLobbyEntry *e = &out[n++];
         memset(e, 0, sizeof *e);
@@ -3642,14 +3696,15 @@ static bool handle_frag_chunk(const unsigned char *wire, int n, struct sockaddr_
     if ((int)h.chunk_len != expect) return true;
     mtu_note_rx(&from, n, true);
     uint64_t now = plat_now_ns();
-    int k = -1, oldest = 0;
+    int k = -1, free_i = -1, oldest = 0;
     for (int i = 0; i < COOP_FRAG_SLOTS; i++) {
         if (frag_rx[i].mask && frag_rx[i].ip == from.sin_addr.s_addr && frag_rx[i].port == from.sin_port &&
             frag_rx[i].msg_id == h.msg_id && frag_rx[i].total_len == h.total_len) { k = i; break; }
+        if (!frag_rx[i].mask && free_i < 0) free_i = i;
         if (frag_rx[i].at_ns < frag_rx[oldest].at_ns) oldest = i;
     }
     if (k < 0) {
-        k = oldest;
+        k = free_i >= 0 ? free_i : oldest;
         memset(&frag_rx[k], 0, sizeof frag_rx[k]);
         frag_rx[k].ip = from.sin_addr.s_addr, frag_rx[k].port = from.sin_port;
         frag_rx[k].msg_id = h.msg_id, frag_rx[k].total_len = h.total_len;
@@ -3663,6 +3718,7 @@ static bool handle_frag_chunk(const unsigned char *wire, int n, struct sockaddr_
         int total = (int)frag_rx[k].total_len;
         memcpy(full, frag_rx[k].buf, (size_t)total);
         frag_rx[k].mask = 0;
+        frag_rx[k].at_ns = 0;
         uint32_t inner = 0;
         if (total >= 4) memcpy(&inner, full, 4);
         if (inner != COOP_FRAG_MAGIC) handle_datagram(full, total, from);

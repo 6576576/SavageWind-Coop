@@ -4336,7 +4336,7 @@ static void avatar_frame(Cpu *c) {
                 fabsf(rs.pos[0]) + fabsf(rs.pos[1]) + fabsf(rs.pos[2]) > 1 && rs.area == here;
     if (!show) {
         static uint64_t hide_log_ns;
-        if (local_in_world() && coop_net_on() && (got || coop_net_players(10.0)) && now - hide_log_ns > 10000000000ull) {
+        if (local_in_world() && coop_net_on() && ((got && age < 35.0) || coop_net_players(10.0)) && now - hide_log_ns > 10000000000ull) {
             hide_log_ns = now;
             const char *why = !got ? "no state packet received (VPN/MTU/firewall?)"
                               : age >= 3 ? "state packet stale"
