@@ -165,6 +165,9 @@ static int extraenemies_mult(void) { return 1; }
 static void elemfoe_apply_hit(Cpu *c, uint64_t a, uint32_t k) { (void)c, (void)a, (void)k; }
 static void yiga_rearm(uint64_t a) { (void)a; }
 static float castle_enemy_radius(const char *name, float def) { (void)name; return def; }
+static bool castle_arena_boss(const char *name) {
+    return name && (!strcmp(name, "Enemy_Ganon") || !strcmp(name, "Enemy_GanonBeast") || !strncmp(name, "Enemy_SiteBoss_", 15));
+}
 static bool avatar_alive(void) { return false; }
 static bool code_matches(void) { return true; }
 bool coop_menu_on(void) { return false; }

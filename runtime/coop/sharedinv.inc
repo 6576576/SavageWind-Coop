@@ -1372,6 +1372,7 @@ static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
     }
     static const char *const remains[] = {
         "Clear_RemainsWater", "Clear_RemainsFire", "Clear_RemainsWind", "Clear_RemainsElectric",
+        "Die_PGanonWater",    "Die_PGanonFire",    "Die_PGanonWind",    "Die_PGanonElectric",
     };
     for (unsigned i = 0; i < sizeof remains / sizeof *remains && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++)
         if (gdt_get_bool(remains[i]) == 1)

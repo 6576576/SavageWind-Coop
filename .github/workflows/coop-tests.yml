@@ -40,3 +40,4 @@ jobs:
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_objects.c -o test_coop_objects.exe && ./test_coop_objects.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_share_idempotency.c -o test_coop_share_idempotency.exe && ./test_coop_share_idempotency.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_orbcatch.c -o test_coop_orbcatch.exe && ./test_coop_orbcatch.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_castle.c -o test_coop_castle.exe && ./test_coop_castle.exe

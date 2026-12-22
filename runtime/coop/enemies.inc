@@ -3653,7 +3653,9 @@ static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     if (best < 0) return -1;
     int want = cur;
     bool cur_ok = cur > 0 && cd < 1e29f;
-    bool fighting = e->guest_runs && e->fight_ns && now - e->fight_ns < FIGHT_NS && cd < OWNER_FAR;
+    float fight_far = castle_enemy_radius(e->name, OWNER_FAR);
+    bool fighting = e->guest_runs && (castle_arena_boss(e->name) || (e->fight_ns && now - e->fight_ns < FIGHT_NS)) &&
+                    cd < fight_far;
     bool locked = e->guest_runs && guardlock_active(e);
     if (!cur_ok) want = best;
     else if (best != cur && cur_busy) want = best;  // (ENEMYEVENT: a free guest takes a busy one's enemy)
@@ -3863,9 +3865,10 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
             if (!e->guest_runs) player_as_name(c, e->actor, as, sizeof as);
             else if (!(coop_net_remote_enemy_pos(e->hash, q, r, &qage, as, sizeof as) && qage < ENEMY_FOLLOW_MAX_AGE))
                 as[0] = 0;
-            if (fight_as(e, as, now)) e->fight_ns = now;  // (ALERTSWAP: an old alert alone is no fight)
+            if (fight_as(e, as, now) || castle_arena_boss(e->name)) e->fight_ns = now;  // (ALERTSWAP / #159)
             if (lookout_alarm_as(e, as)) e->alarm_ns = now;
-            fighting = e->fight_ns && now - e->fight_ns < FIGHT_NS && (e->guest_runs ? dg : dh) < OWNER_FAR;
+            float fight_far = castle_enemy_radius(e->name, OWNER_FAR);
+            fighting = e->fight_ns && now - e->fight_ns < FIGHT_NS && (e->guest_runs ? dg : dh) < fight_far;
         }
         // (0.1.1, FIGHTSWAP. Playtest 2026-11-26: the enemy only seemed to switch when attacked by the
         // other player, maybe by proximity. The logs showed why: the side running a fighting enemy points it at

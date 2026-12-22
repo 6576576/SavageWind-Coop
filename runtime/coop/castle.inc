@@ -46,6 +46,13 @@ static float castle_enemy_radius(const char *name, float def) {
     if (!strncmp(name, "Enemy_SiteBoss_", 15)) return 250.0f;  // (#124: Castle & all 4 Divine Beast Blights)
     return def;
 }
+// (#159) Arena bosses are never calm/patrolling; keep BATTLE_HOLD active so Walk/Wait/Power/Shoot ASes
+// never trigger spurious calm distance hand-overs and mid-fight AI freezes.
+static bool castle_arena_boss(const char *name) {
+    if (!castle_on() || !name) return false;
+    return !strcmp(name, "Enemy_Ganon") || !strcmp(name, "Enemy_GanonBeast") ||
+           !strncmp(name, "Enemy_SiteBoss_", 15);
+}
 // A placed actor's map flag that stays each player's own (gate.inc named_seen).
 static bool castle_flag_private(const char *actor) { return castle_on() && !strcmp(actor, "Weapon_Bow_071"); }
 // A pouch gain that is not shared even while an acquisition is open (gate.inc world_frame).
@@ -119,6 +126,22 @@ static void castle_catch_up(Cpu *c, uint64_t now) {
     LOG("[coop] castle: catching up on the other player's %s: %s\n", castle_owed.entry, ok ? "started" : "refused");
     if (ok || ++castle_owed.tries >= 5) castle_owed.entry[0] = 0;
 }
+// (#159) HyruleCastle/BossRoom0 checks Die_PGanon<Beast> (not Clear_Remains<Beast>) to skip Blight Ganon
+// re-fights in the Sanctum. Older co-op builds synced Clear_Remains* without Die_PGanon*, forcing players to
+// re-fight Blights their partner had already cleared. Repair any cleared beast whose Die_PGanon* is still 0.
+static void castle_sync_blight_dies(Cpu *c) {
+    if (!castle_on() || coop_save_busy()) return;
+    static const char *const beasts[] = {"Wind", "Water", "Fire", "Electric"};
+    for (size_t i = 0; i < sizeof beasts / sizeof *beasts; i++) {
+        char clr[32], die[32];
+        snprintf(clr, sizeof clr, "Clear_Remains%s", beasts[i]);
+        snprintf(die, sizeof die, "Die_PGanon%s", beasts[i]);
+        if (gdt_get_bool(clr) == 1 && gdt_get_bool(die) == 0) {
+            gdt_set_bool(c, die, true);
+            LOG("[coop] castle: %s is set without %s (shared progression repair): set %s\n", clr, die, die);
+        }
+    }
+}
 // Logs the castle's progress flags when they change (the test reads these lines).
 static void castle_frame(Cpu *c) {
     if (!castle_on()) return;
@@ -127,6 +150,7 @@ static void castle_frame(Cpu *c) {
     uint64_t now = plat_now_ns();
     if (now < next || !local_in_world()) return;
     next = now + 1000000000ull;
+    castle_sync_blight_dies(c);
     static const char *const watch[] = {
         "FirstInHyruleCastleBossRoom", "IsHyruleCastlePGanonWindDead", "IsHyruleCastlePGanonWaterDead",
         "IsHyruleCastlePGanonFireDead", "IsHyruleCastlePGanonElectricDead", "LastBossIncompleteGanonGenerateFlag",

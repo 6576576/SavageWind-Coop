@@ -574,6 +574,7 @@ static void heap_report(Cpu *c, const char *why, uint64_t actor, const char *ana
 static bool castle_on(void);
 static bool castle_whole(const float a[3], const float b[3]);
 static float castle_enemy_radius(const char *name, float def);
+static bool castle_arena_boss(const char *name);
 static bool castle_flag_private(const char *actor);
 static bool castle_item_own(const char *item);
 static void castle_named(void);
